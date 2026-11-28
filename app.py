@@ -459,6 +459,13 @@ with tab_enr:
     e_rcv = c[4].number_input("Uncertainty in planned rate (CV)", 0.0, 2.0, 0.25, 0.05, key="e_rcv",
                               help="How wrong the planning rate could be. 0.2–0.4 is realistic before first patient in.")
 
+    with st.expander("Seasonality"):
+        c = st.columns(3)
+        e_samp = c[0].slider("Seasonal swing (±)", 0.0, 0.9, 0.0, 0.05, key="e_samp",
+                             help="0.3 = recruitment 30% faster at peak and 30% slower at trough.")
+        months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        e_peak = c[1].selectbox("Peak month", months, index=0, key="e_peak")
+        e_cal0 = c[2].selectbox("Calendar month of month 0", months, index=0, key="e_cal0")
     with st.expander("Re-forecast an ongoing trial"):
         refc = st.checkbox("Use actual enrollment to date", key="e_refc")
         c = st.columns(2)
@@ -485,7 +492,9 @@ with tab_enr:
     deadline = c[1].number_input("Deadline for last patient in (month)", 0.5, value=18.0, key="e_dl")
     plan_kw = dict(target_n=int(e_target), n_sites=int(e_sites), rate_per_site=float(e_rate),
                    activation_start=float(e_a0), activation_end=float(max(e_a0, e_a1)), site_ramp=float(e_ramp),
-                   site_cv=float(e_scv), rate_uncertainty=float(e_rcv), screen_fail=float(e_sf))
+                   site_cv=float(e_scv), rate_uncertainty=float(e_rcv), screen_fail=float(e_sf),
+                   seasonal_amplitude=float(e_samp), seasonal_peak=months.index(e_peak) + 1.5,
+                   calendar_start=months.index(e_cal0) + 1.0)
     if e_enrolled >= e_target:
         st.warning("Already at or above the target; nothing left to simulate.")
     else:

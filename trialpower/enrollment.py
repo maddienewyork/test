@@ -12,6 +12,8 @@ Model: the Poisson–gamma recruitment model widely used in industry
 * The programme-wide ``mean_rate`` is itself uncertain:
   ``Gamma(mean rate_per_site, CV rate_uncertainty)``. Planning rates are guesses,
   and this term is usually the biggest driver of late finishes.
+* Optional seasonality: speed x [1 + A cos(2 pi (calendar month - peak) / 12)]
+  (e.g. optic neuritis or respiratory infections recruit faster in winter).
 * **Re-forecast:** given ``enrolled`` patients after ``elapsed`` months, the
   mean-rate prior is updated with the observed data, which is conjugate:
   ``Gamma(a0 + enrolled, b0 + site-months of exposure)``. The rest of the
@@ -44,6 +46,17 @@ class EnrollmentPlan:
     site_cv: float = 0.8  # between-site variability of rates (0 = identical sites)
     rate_uncertainty: float = 0.2  # CV of the overall mean rate (0 = rate known exactly)
     screen_fail: float = 0.0  # fraction of screened patients who fail screening
+    # Seasonality: recruitment speed x [1 + A cos(2 pi (calendar month - peak) / 12)]
+    seasonal_amplitude: float = 0.0  # A in [0, 1): 0.3 = +30% at peak, -30% at trough
+    seasonal_peak: float = 1.5  # calendar month of peak speed (1.5 = mid-January)
+    calendar_start: float = 1.0  # calendar month at t = 0 (e.g. 23 Aug = 8.75)
+
+    def season(self, t):
+        """Seasonal speed multiplier at model time t (months)."""
+        t = np.asarray(t, dtype=float)
+        if self.seasonal_amplitude == 0:
+            return np.ones_like(t)
+        return 1 + self.seasonal_amplitude * np.cos(2 * np.pi * (self.calendar_start + t - self.seasonal_peak) / 12)
 
     # ---- deterministic helpers ------------------------------------------
     def _exposure(self, u):
@@ -60,10 +73,16 @@ class EnrollmentPlan:
         return self.activation_start + (np.arange(k) + 0.5) / k * (self.activation_end - self.activation_start)
 
     def site_months(self, t):
-        """Expected full-speed site-months of exposure accumulated by time t (all sites)."""
+        """Expected full-speed (season-weighted) site-months of exposure accumulated by time t (all sites)."""
         t = np.atleast_1d(np.asarray(t, dtype=float))
         a = self._activation_nodes()
-        return self.n_sites * self._exposure(t[:, None] - a[None, :]).mean(axis=1)
+        if self.seasonal_amplitude == 0:
+            return self.n_sites * self._exposure(t[:, None] - a[None, :]).mean(axis=1)
+        step = 0.02
+        tau = np.arange(0.0, max(float(t.max()), 0.0) + 2 * step, step)
+        e = self.n_sites * self._exposure(tau[:, None] - a[None, :]).mean(axis=1)
+        cum = np.concatenate([[e[0]], e[0] + np.cumsum(np.diff(e) * self.season(tau[1:] - step / 2))])
+        return np.interp(t, tau, cum)
 
     def expected_curve(self, t, rate=None):
         """Planned (average-rate) cumulative enrollment at times t, capped at target."""
@@ -211,7 +230,7 @@ def simulate_enrollment(plan: EnrollmentPlan, n_sims=2000, seed=None, elapsed=0.
             a = rng.uniform(plan.activation_start, plan.activation_end, (k, plan.n_sites))
         # cumulative intensity on the grid, summed over sites (sum of Poissons is Poisson)
         lam = np.einsum("ks,ksb->kb", rel, plan._exposure(grid[None, None, :] - a[:, :, None])) * mu[:, None]
-        inc = rng.poisson(np.diff(lam, axis=1, prepend=lam[:, :1]))
+        inc = rng.poisson(np.diff(lam, axis=1, prepend=lam[:, :1]) * plan.season(grid - dt / 2)[None, :])
         cum = enrolled + np.cumsum(inc, axis=1)
         hit = cum >= plan.target_n
         idx = np.where(hit.any(axis=1), hit.argmax(axis=1), -1)

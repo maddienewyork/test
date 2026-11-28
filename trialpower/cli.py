@@ -38,6 +38,8 @@ def main(argv=None):
     en.add_argument("--site-cv", type=float, default=0.8, help="between-site rate variability (CV)")
     en.add_argument("--rate-cv", type=float, default=0.2, help="uncertainty in the planned rate (CV)")
     en.add_argument("--screen-fail", type=float, default=0.0)
+    en.add_argument("--season", type=float, nargs=3, metavar=("AMPLITUDE", "PEAK_MONTH", "START_MONTH"),
+                    help="seasonality, e.g. 0.3 1.5 8.75 = +/-30%%, peak mid-Jan, month 0 = 23 Aug")
     en.add_argument("--elapsed", type=float, default=0.0, help="re-forecast: months elapsed so far")
     en.add_argument("--enrolled", type=int, default=0, help="re-forecast: patients randomised so far")
     en.add_argument("--events", type=int, help="time-to-event: target events for the final analysis")
@@ -71,7 +73,8 @@ def _enroll(args):
     from .enrollment import EnrollmentPlan, EventModel, simulate_enrollment
 
     plan = EnrollmentPlan(args.target, args.sites, args.rate, *args.activation, args.ramp,
-                          args.site_cv, args.rate_cv, args.screen_fail)
+                          args.site_cv, args.rate_cv, args.screen_fail,
+                          *(args.season if args.season else (0.0, 1.5, 1.0)))
     ev = None if args.events is None else EventModel(args.median, args.hr, args.events, 1.0, args.dropout_per_year)
     r = simulate_enrollment(plan, args.sims, args.seed, args.elapsed, args.enrolled, ev)
     s = r.summary()

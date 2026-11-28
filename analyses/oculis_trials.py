@@ -1,20 +1,21 @@
 """Power, probability of success and enrollment analyses for two Oculis trials.
 
-    python analyses/oculis_trials.py            # prints a markdown report
-    python analyses/oculis_trials.py > analyses/oculis_report.md
+    python analyses/oculis_trials.py                  # markdown report to stdout
+    python analyses/oculis_trials.py --json out.json  # also chart data (used by the visual report)
 
 PREDICT-1 (licaminlimab, TNFR1-genotype dry eye disease) and PIONEER-1
 (privosegtor + methylprednisolone in acute optic neuritis).
 
-IMPORTANT: inputs come from public press releases / registry summaries (Nov 2026).
-Many design parameters (SDs, allocation, alpha, site counts, recruitment rates,
-Phase 2 drug-vs-vehicle effects in subgroups) are NOT public; they are
-ASSUMPTIONS, flagged below with `# ASSUMPTION`. Edit them and re-run.
+Inputs come from public disclosures plus figures supplied by the user (Nov 2026).
+Anything not disclosed is an ASSUMPTION, flagged inline. Edit and re-run.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import math
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -23,8 +24,8 @@ from scipy import stats
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from trialpower import (Binary, Continuous, EffectPrior, Phase2Evidence, TrialDesign, assurance,  # noqa: E402
-                        power_grid, simulate_pos)
-from trialpower.enrollment import EnrollmentPlan, simulate_enrollment, sites_needed  # noqa: E402
+                        pos_curve, power_grid, simulate_pos)
+from trialpower.enrollment import EnrollmentPlan, simulate_enrollment  # noqa: E402
 
 SEED = 2026
 SIMS = 200_000
@@ -40,240 +41,361 @@ def table(header, rows):
     return "\n".join(out)
 
 
-def heat_table(grid, xs, ys, xlab, ylab):
-    hdr = [f"{ylab} \\ {xlab}"] + list(xs)
-    return table(hdr, [[y] + [("–" if not np.isfinite(v) else pct(v)) for v in row] for y, row in zip(ys, grid)])
+def r3(a):
+    return [round(float(x), 4) for x in a]
 
 
 # =============================================================================
 # PREDICT-1 — licaminlimab, TNFR1-mediated dry eye disease
 # =============================================================================
-# Public: randomization complete, 176 patients; ~2/3 carry the TNFR1 variant
-# (primary analysis population); primary endpoint = change from baseline to
-# Day 29 in global ocular discomfort severity (vs vehicle), genotype population.
-# Topline expected ~year-end 2026.
+# Public: 176 randomized; ~2/3 carry the TNFR1 variant = primary population;
+# primary = change in global ocular discomfort (0-100) to Day 29 vs vehicle.
+# Phase 2 symptoms trial (user-supplied table, per-protocol, MMRM), Day 29:
+#   licaminlimab -7.9 (SE 1.45, n=64) vs vehicle -3.6 (SE 1.49, n=60)
+#   difference -4.3 (SE 2.08), p=0.041  -> implied SD of change ~11.6
 P1_N_TOTAL = 176
-P1_N_PRIMARY = round(176 * 2 / 3)          # ~117 TNFR1-variant patients
-P1_RATIO = 1.0                             # ASSUMPTION: 1:1 drug:vehicle
-P1_ALPHA = 0.05                            # ASSUMPTION: two-sided 5%
-P1_DROPOUT = 0.05                          # ASSUMPTION: 4-week trial, low dropout
-P1_SD = 25.0                               # ASSUMPTION: SD of change in 0-100 VAS discomfort score
-# Phase 2 drug-vs-vehicle difference in the genotype subgroup is NOT public.
-# ASSUMPTION: -10 points (licaminlimab minus vehicle; negative = less discomfort),
-# with the SE a genotype subgroup of ~23 patients (RELIEF) would give.
-P1_PH2_EFFECT = -10.0
-P1_PH2_SE = P1_SD * math.sqrt(1 / 12 + 1 / 11)
-P1_HAIRCUT = 0.30                          # ASSUMPTION: small exploratory subgroup -> heavy optimism
-P1_PROB_WORKS = 0.65                       # ASSUMPTION: DED symptom endpoints have high vehicle response
-P1_MCID = None                             # significance only
+P1_N_PRIMARY = round(176 * 2 / 3)               # ~117 TNFR1-variant patients
+P1_RATIO = 1.0                                  # ASSUMPTION: 1:1
+P1_ALPHA = 0.05                                 # ASSUMPTION: two-sided 5%
+P1_DROPOUT = 0.05                               # ASSUMPTION
+PH2_DIFF, PH2_SE, PH2_NT, PH2_NC = -4.3, 2.08, 64, 60
+P1_SD = PH2_SE / math.sqrt(1 / PH2_NT + 1 / PH2_NC)     # 11.6, model-adjusted SD of change
+CARRIER_FRAC = 2 / 3                            # variant prevalence (matches PREDICT-1 enrolment)
+# Prior scenarios for the effect in TNFR1-variant carriers (not separately disclosed).
+SE_CARRIERS = P1_SD * math.sqrt(1 / (PH2_NT * CARRIER_FRAC) + 1 / (PH2_NC * CARRIER_FRAC))
+P1_SCENARIOS = {
+    "No enrichment": (PH2_DIFF, PH2_SE),                    # carriers respond like everyone
+    "Enriched (base)": (PH2_DIFF / CARRIER_FRAC, SE_CARRIERS),  # all benefit in carriers, none in others
+    "Strong enrichment": (-9.0, SE_CARRIERS),               # ASSUMPTION: illustrative of '7-fold' claims
+}
+P1_BASE = "Enriched (base)"
+P1_HAIRCUT = 0.20     # ASSUMPTION: genotype hypothesis was generated in this same trial -> some optimism
+P1_PROB_WORKS = 0.80  # ASSUMPTION: positive primary endpoint (p=0.041) + genetic rationale; DED symptom risk
 
 
 def predict1():
     ep = Continuous(sd=P1_SD, higher_is_better=False)
     d = TrialDesign(ep, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
-    prior = EffectPrior.from_phase2(ep, Phase2Evidence(P1_PH2_EFFECT, P1_PH2_SE), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
-    res = simulate_pos(d, prior, P1_MCID, 1, SIMS, SEED)
+    est, se = P1_SCENARIOS[P1_BASE]
+    prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
+    res = simulate_pos(d, prior, None, 1, SIMS, SEED)
+    data = {"sd": P1_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
+            "critical": d.critical_effect(), "pos": res.pos, "pos_quad": res.pos_assurance,
+            "p_benefit": res.prob_true_benefit, "ppv": res.ppv_benefit,
+            "prior_mean": float(ep.from_benefit(prior.mean_benefit)), "prior_sd": prior.sd_benefit,
+            "power_at_expected": d.power(float(ep.from_benefit(prior.mean_benefit)))}
 
     out = ["## PREDICT-1 (licaminlimab, TNFR1-genotype dry eye disease)", ""]
-    out.append(f"Primary population ≈ **{P1_N_PRIMARY}** TNFR1-variant patients (2/3 of {P1_N_TOTAL} randomized), "
-               f"1:1, two-sided α={P1_ALPHA}, {pct(P1_DROPOUT)} dropout, SD of change {P1_SD:g} points (0–100 scale).")
+    out.append(f"Primary population ≈ **{P1_N_PRIMARY}** TNFR1-variant patients, 1:1, two-sided α={P1_ALPHA}, "
+               f"{pct(P1_DROPOUT)} dropout. **SD of change = {P1_SD:.1f}**, back-calculated from the Phase 2 "
+               f"difference SE (2.08 / √(1/64 + 1/60)).")
     out.append("")
-    out.append("### Power")
-    rows = []
-    for eff in (-4, -6, -8, -10, -12, -15):
-        rows.append([f"{eff:+g}", pct(d.power(eff)), d.sample_size(eff, 0.8)["n_total"],
-                     d.sample_size(eff, 0.9)["n_total"]])
+    effs = [-3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -10.0]
+    rows = [[f"{e:+g}", pct(d.power(e)), d.sample_size(e, 0.8)["n_total"], d.sample_size(e, 0.9)["n_total"]]
+            for e in effs]
     out.append(table(["True difference vs vehicle", f"Power at N={P1_N_PRIMARY}", "N for 80%", "N for 90%"], rows))
     out.append("")
-    out.append(f"* **MDE** at N={P1_N_PRIMARY}: 80% power → **{d.mde(0.8):.1f}** points; 90% → {d.mde(0.9):.1f}.")
-    out.append(f"* **Critical observed effect** (smallest result that is significant): **{d.critical_effect():.1f}** points.")
+    out.append(f"* **MDE** (80% / 90% power): **{d.mde(0.8):.1f}** / {d.mde(0.9):.1f} points.")
+    out.append(f"* **Critical observed difference**: **{d.critical_effect():.1f}** points.")
     out.append("")
-    out.append("Power by true difference × SD of change (N fixed):")
-    effs = [-4.0, -6.0, -8.0, -10.0, -12.0, -15.0]
-    sds = [18.0, 22.0, 25.0, 28.0, 32.0]
-    g = power_grid(d, None, ("effect", effs), ("sd", sds))
-    out.append(heat_table(g, [f"{e:+g}" for e in effs], [f"SD {s:g}" for s in sds], "difference", "SD"))
-    out.append("")
+
+    sds = [9.0, 10.5, 11.6, 13.0, 15.0, 18.0]
+    heff = [-3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -10.0]
+    g = power_grid(d, None, ("effect", heff), ("sd", sds))
+    data["heat"] = {"x": heff, "y": sds, "z": [r3(row) for row in g]}
+    curve = np.linspace(0, -12, 61)
+    data["power_curve"] = {"effect": r3(curve), "power": r3(d.power_curve_effect(curve))}
+
     out.append("### Probability of success")
-    out.append(f"Prior from Phase 2 (assumed {P1_PH2_EFFECT:+g} ± {P1_PH2_SE:.1f}), {pct(P1_HAIRCUT)} haircut, "
-               f"P(drug truly works) {pct(P1_PROB_WORKS)}.")
-    out.append("")
-    out.append(table(["Measure", "Value"], [
-        ["**PoS (stat. sig. win)**", f"**{pct(res.pos)}** (quadrature {pct(res.pos_assurance)})"],
-        ["Power at discounted point estimate", pct(d.power(float(ep.from_benefit(prior.mean_benefit))))],
-        ["P(true effect favours drug)", pct(res.prob_true_benefit)],
-        ["P(a win is a real benefit)", pct(res.ppv_benefit)],
-    ]))
-    out.append("")
-    out.append("PoS sensitivity — haircut × P(drug truly works):")
-    hcs, pws = [0.0, 0.15, 0.3, 0.45], [1.0, 0.8, 0.65, 0.5]
-    rows = [[f"P(works) {pct(p)}"] + [pct(assurance(d, EffectPrior.from_phase2(
-        ep, Phase2Evidence(P1_PH2_EFFECT, P1_PH2_SE), h, 1.0, p))) for h in hcs] for p in pws]
-    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], rows))
-    out.append("")
-    out.append("PoS sensitivity — assumed Phase 2 subgroup difference (haircut and P(works) as base):")
     rows = []
-    for e in (-6.0, -8.0, -10.0, -12.0, -15.0):
-        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, P1_PH2_SE), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
-        rows.append([f"{e:+g}", pct(assurance(d, pr))])
-    out.append(table(["Phase 2 difference", "PoS"], rows))
-    return "\n".join(out)
+    data["scenarios"] = []
+    for name, (e, s) in P1_SCENARIOS.items():
+        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
+        p = assurance(d, pr)
+        rows.append([name, f"{e:+.1f} ± {s:.1f}", f"{float(ep.from_benefit(pr.mean_benefit)):+.1f}", pct(p)])
+        data["scenarios"].append({"name": name, "est": e, "se": s, "pos": p,
+                                  "expected": float(ep.from_benefit(pr.mean_benefit)),
+                                  "by_haircut": [assurance(d, EffectPrior.from_phase2(
+                                      ep, Phase2Evidence(e, s), h, 1.0, P1_PROB_WORKS)) for h in (0, .2, .4)]})
+    out.append(f"Haircut {pct(P1_HAIRCUT)}, P(drug truly works) {pct(P1_PROB_WORKS)}:")
+    out.append("")
+    out.append(table(["Carrier-effect scenario", "Phase 2 basis", "Expected Phase 3 effect", "PoS"], rows))
+    out.append("")
+    out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); "
+               f"P(true effect favours drug) {pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
+    out.append("")
+    hcs, pws = [0.0, 0.2, 0.4], [1.0, 0.8, 0.6]
+    rows = [[f"P(works) {pct(p)}"] + [pct(assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(est, se), h, 1.0, p)))
+                                      for h in hcs] for p in pws]
+    out.append("Base-case sensitivity (haircut × P(works)):")
+    out.append("")
+    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], rows))
+    data["sens"] = {"haircuts": hcs, "pworks": pws,
+                    "z": [[assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(est, se), h, 1.0, p)) for h in hcs]
+                          for p in pws]}
+
+    # distribution of true effect, split by success (for the chart)
+    te, ok = res.true_effect, res.success
+    bins = np.linspace(-20, 8, 57)
+    hs, _ = np.histogram(te[ok], bins)
+    hf, _ = np.histogram(te[~ok], bins)
+    data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
+                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean())}
+    ns = np.unique(np.geomspace(40, 600, 30).round())
+    data["pos_curve"] = pos_curve(d, prior, ns)
+    return "\n".join(out), data
 
 
 # =============================================================================
 # PIONEER-1 — privosegtor + IV methylprednisolone, acute optic neuritis
 # =============================================================================
-# Public: Phase 3, SPA agreed with FDA; primary = proportion gaining >=15 letters
-# of low-contrast visual acuity (LCVA) at Month 3; vs placebo + methylprednisolone;
-# ~210 patients (registry mirror, unverified); start 28 May 2026; first patient
-# dosed ~Sep 2026; primary completion Dec 2027 (so LPI ~Sep 2027).
-# Phase 2 ACUITY (~33-36 pts, 2 doses + placebo): ~18-letter LCVA difference at M3, p=0.004.
+# Public + user: ~210 pts, 2:1 privosegtor:placebo (both + methylprednisolone);
+# primary = proportion gaining >=15 letters LCVA at Month 3; population ~2/3 MS,
+# ~1/3 non-MS ON. First patient treated 23 Aug 2026; company expects 50% enrolled
+# by YE2026 (seasonal peak fall-spring), completion 2027, data by YE2027.
+# ACUITY Phase 2 (~33-36 pts): ~18-letter LCVA difference at M3, p=0.004.
 P2_N = 210
-P2_RATIO = 1.0                       # ASSUMPTION: 1:1, single dose arm
-P2_ALPHA = 0.05                      # ASSUMPTION
-P2_DROPOUT = 0.10                    # ASSUMPTION
-P2_HANDLING = "exclude"              # ASSUMPTION (NRI shown as sensitivity)
-ACUITY_DIFF = 18.0                   # letters, public
-ACUITY_SE = ACUITY_DIFF / stats.norm.isf(0.004 / 2)      # 6.25 letters, back-calculated from p=0.004
-LCVA_SD = ACUITY_SE / math.sqrt(1 / 22 + 1 / 11)         # ~17 letters, implied (22 active vs 11 placebo)
-PLACEBO_GAIN = 12.0                  # ASSUMPTION: mean LCVA gain on steroids alone at Month 3 (letters)
-P2_HAIRCUT = 0.40                    # ASSUMPTION: tiny Phase 2, p=0.004 on ~33 pts -> large winner's curse
-P2_PROB_WORKS = 0.75                 # ASSUMPTION: neuroprotection historically hard; BTD + structural support
+P2_RATIO = 2.0
+P2_ALPHA = 0.05                    # ASSUMPTION
+P2_DROPOUT = 0.10                  # ASSUMPTION
+ACUITY_DIFF = 18.0
+ACUITY_SE = ACUITY_DIFF / stats.norm.isf(0.004 / 2)        # 6.25 letters (from p-value)
+LCVA_SD = ACUITY_SE / math.sqrt(1 / 22 + 1 / 11)           # ~17 letters (22 active vs 11 placebo)
+PLACEBO_GAIN = 12.0                # ASSUMPTION: mean LCVA gain on steroid alone at Month 3
+P2_HAIRCUT = 0.40                  # ASSUMPTION: very small Phase 2
+P2_PROB_WORKS = 0.75               # ASSUMPTION
+MS_FRAC = 2 / 3
 
 
 def responder_rate(mean_gain, sd=LCVA_SD, thr=15.0):
     return float(stats.norm.sf((thr - mean_gain) / sd))
 
 
-def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WORKS, rng_seed=SEED):
-    """Translate the ACUITY mean-LCVA difference into a prior on the >=15-letter responder difference."""
-    rng = np.random.default_rng(rng_seed)
+def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WORKS, non_ms_effect=1.0):
+    """ACUITY mean-LCVA difference -> prior on the >=15-letter responder difference.
+
+    non_ms_effect: fraction of the MS-ON effect seen in non-MS ON (1/3 of patients).
+    """
+    rng = np.random.default_rng(SEED)
     delta = ACUITY_DIFF * (1 - haircut) + ACUITY_SE * rng.standard_normal(400_000)
     pc = responder_rate(placebo_gain)
-    rd = stats.norm.sf((15 - placebo_gain - delta) / LCVA_SD) - pc
+    rd_full = stats.norm.sf((15 - placebo_gain - delta) / LCVA_SD) - pc
+    rd_part = stats.norm.sf((15 - placebo_gain - delta * non_ms_effect) / LCVA_SD) - pc
+    rd = MS_FRAC * rd_full + (1 - MS_FRAC) * rd_part
     return pc, EffectPrior(float(rd.mean()), float(rd.std()), prob)
 
 
 def pioneer1():
     pc, prior = pioneer_prior()
     ep = Binary(p_control=pc)
-    d = TrialDesign(ep, P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT, dropout_handling=P2_HANDLING)
+    d = TrialDesign(ep, P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
+    d11 = TrialDesign(ep, P2_N, P2_ALPHA, 2, 1.0, P2_DROPOUT)
     res = simulate_pos(d, prior, None, 1, SIMS, SEED)
-    rd_mean = prior.mean_benefit
+    data = {"pc": pc, "sd": LCVA_SD, "se": ACUITY_SE, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
+            "power_at_expected": d.power(prior.mean_benefit), "n": P2_N, "ratio": P2_RATIO,
+            "mde80_11": d11.mde(0.8), "critical": d.critical_effect(), "pos": res.pos, "pos_quad": res.pos_assurance,
+            "p_benefit": res.prob_true_benefit, "ppv": res.ppv_benefit, "prior_mean": prior.mean_benefit,
+            "prior_sd": prior.sd_benefit}
 
     out = ["## PIONEER-1 (privosegtor, acute optic neuritis)", ""]
-    out.append(f"N={P2_N}, 1:1, two-sided α={P2_ALPHA}, {pct(P2_DROPOUT)} dropout (excluded). Endpoint: ≥15-letter "
-               f"LCVA gain at Month 3. ACUITY's 18-letter difference (p=0.004) implies SE ≈ {ACUITY_SE:.1f} and "
-               f"SD of change ≈ {LCVA_SD:.0f} letters; with an assumed placebo + steroid mean gain of "
-               f"{PLACEBO_GAIN:g} letters → placebo responder rate ≈ **{pct(pc)}**.")
+    out.append(f"N={P2_N}, **2:1** (≈140 privosegtor / 70 placebo), two-sided α={P2_ALPHA}, {pct(P2_DROPOUT)} dropout. "
+               f"ACUITY's 18-letter difference (p=0.004) → SE ≈ {ACUITY_SE:.1f}, SD of change ≈ {LCVA_SD:.0f} letters. "
+               f"Assumed placebo + steroid mean gain {PLACEBO_GAIN:g} letters → placebo ≥15-letter rate ≈ **{pct(pc)}**.")
     out.append("")
-    out.append("### Power")
     rows = []
     for pt in (0.50, 0.55, 0.60, 0.65, 0.70, 0.75):
         e = pt - pc
-        rows.append([pct(pt), f"{100 * e:+.0f} pts", pct(d.power(e)), d.sample_size(e, 0.8)["n_total"],
-                     d.sample_size(e, 0.9)["n_total"]])
-    out.append(table(["Drug responder rate", "Difference", f"Power at N={P2_N}", "N for 80%", "N for 90%"], rows))
+        rows.append([pct(pt), f"{100 * e:+.0f} pts", pct(d.power(e)), pct(d11.power(e)),
+                     d.sample_size(e, 0.8)["n_total"]])
+    out.append(table(["Drug responder rate", "Difference", "Power 2:1", "Power if 1:1", "N for 80% (2:1)"], rows))
     out.append("")
-    out.append(f"* **MDE** at N={P2_N}: 80% power → **{100 * d.mde(0.8):+.1f}** percentage points; "
-               f"90% → {100 * d.mde(0.9):+.1f}.")
+    out.append(f"* **MDE** (80% / 90%): **{100 * d.mde(0.8):+.1f}** / {100 * d.mde(0.9):+.1f} percentage points "
+               f"(1:1 would be {100 * d11.mde(0.8):+.1f}).")
     out.append(f"* **Critical observed difference**: **{100 * d.critical_effect():+.1f}** points.")
-    nri = TrialDesign(ep, P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT, dropout_handling="nri")
-    out.append(f"* If dropouts are counted as non-responders (NRI), MDE (80%) → {100 * nri.mde(0.8):+.1f} points.")
     out.append("")
-    out.append("Power heatmap — drug responder rate × placebo responder rate (N fixed):")
     pts = [0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75]
     pcs = [0.25, 0.30, 0.35, 0.40, 0.45, 0.50]
     g = power_grid(d, None, ("treat_outcome", pts), ("control_outcome", pcs))
-    out.append(heat_table(g, [pct(x) for x in pts], [pct(y) for y in pcs], "drug", "placebo"))
-    out.append("")
+    data["heat"] = {"x": pts, "y": pcs, "z": [r3(row) for row in g]}
+
     out.append("### Probability of success")
-    out.append(f"ACUITY effect with {pct(P2_HAIRCUT)} haircut → expected responder difference "
-               f"**{100 * rd_mean:+.0f} points** (prior SD {100 * prior.sd_benefit:.0f}); "
-               f"P(drug truly works) {pct(P2_PROB_WORKS)}.")
+    out.append(f"40% haircut on ACUITY → expected responder difference **{100 * prior.mean_benefit:+.0f} points** "
+               f"(prior SD {100 * prior.sd_benefit:.0f}); P(drug truly works) {pct(P2_PROB_WORKS)}.")
     out.append("")
-    out.append(table(["Measure", "Value"], [
-        ["**PoS (stat. sig. win)**", f"**{pct(res.pos)}** (quadrature {pct(res.pos_assurance)})"],
-        ["Power at discounted point estimate", pct(d.power(rd_mean))],
-        ["P(true effect favours drug)", pct(res.prob_true_benefit)],
-        ["P(a win is a real benefit)", pct(res.ppv_benefit)],
-    ]))
+    out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); P(true effect favours drug) "
+               f"{pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
-    out.append("PoS sensitivity — haircut × P(drug truly works):")
-    hcs, pws = [0.2, 0.4, 0.6, 0.75], [1.0, 0.85, 0.75, 0.6]
-    rows = []
-    for p in pws:
-        row = [f"P(works) {pct(p)}"]
-        for h in hcs:
-            pc_, pr = pioneer_prior(haircut=h, prob=p)
-            row.append(pct(assurance(d, pr)))
-        rows.append(row)
-    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], rows))
+    rows, data["ms"] = [], []
+    for f, lab in ((1.0, "Same as MS"), (0.5, "Half"), (0.0, "None")):
+        pc_, pr = pioneer_prior(non_ms_effect=f)
+        p = assurance(d, pr)
+        rows.append([lab, f"{100 * pr.mean_benefit:+.0f} pts", pct(p)])
+        data["ms"].append({"label": lab, "rd": pr.mean_benefit, "pos": p})
+    out.append("Effect in non-MS optic neuritis (1/3 of patients):")
     out.append("")
-    out.append("PoS sensitivity — assumed placebo + steroid mean LCVA gain:")
-    rows = []
-    for gain in (6.0, 9.0, 12.0, 15.0, 18.0):
-        pc_, pr = pioneer_prior(placebo_gain=gain)
-        dd = TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
-        rows.append([f"{gain:g} letters", pct(pc_), f"{100 * pr.mean_benefit:+.0f} pts", pct(assurance(dd, pr))])
-    out.append(table(["Placebo mean gain", "Placebo responders", "Expected difference", "PoS"], rows))
-    return "\n".join(out)
+    out.append(table(["Non-MS effect", "Expected overall difference", "PoS"], rows))
+    out.append("")
+    hcs, pws = [0.2, 0.4, 0.6], [1.0, 0.75, 0.5]
+    z = [[assurance(d, pioneer_prior(haircut=h, prob=p)[1]) for h in hcs] for p in pws]
+    data["sens"] = {"haircuts": hcs, "pworks": pws, "z": z}
+    out.append("Sensitivity (haircut × P(works)):")
+    out.append("")
+    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]],
+                     [[f"P(works) {pct(p)}"] + [pct(v) for v in row] for p, row in zip(pws, z)]))
+    te, ok = res.true_effect, res.success
+    bins = np.linspace(-0.15, 0.6, 61)
+    hs, _ = np.histogram(te[ok], bins)
+    hf, _ = np.histogram(te[~ok], bins)
+    data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
+                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean())}
+    return "\n".join(out), data
 
 
 # ---- PIONEER-1 enrollment ----------------------------------------------------
-# Months measured from study start (28 May 2026). LPI implied by primary
-# completion Dec 2027 minus 3-month follow-up ≈ Sep 2027 ≈ month 15.1.
+FPI = date(2026, 8, 23)                       # first patient treated (public)
+YE26 = date(2026, 12, 31)
 E_TARGET = P2_N
-E_DEADLINE = 15.1
-E_SITES = 50                       # ASSUMPTION
-E_ACTIVATION = (3.0, 12.0)         # ASSUMPTION: first patient ~Sep 2026 (month ~3), sites open over 9 months
-E_RAMP = 2.0                       # ASSUMPTION
-E_SITE_CV = 1.0                    # ASSUMPTION: acute ON is rare; recruitment concentrated in neuro-ophth centres
-E_RATE_CV = 0.4                    # ASSUMPTION: no public recruitment history for this indication
+E_GUIDE = 105                                 # company: ~50% enrolled by YE2026
+E_SITES = 60                                  # ASSUMPTION
+E_ACTIVATION = (0.0, 4.0)                     # ASSUMPTION: sites open Aug-Dec 2026
+E_RAMP = 1.0                                  # ASSUMPTION
+E_SITE_CV = 1.0                               # ASSUMPTION
+E_RATE_CV = 0.35                              # ASSUMPTION: uncertainty around guidance pace
+E_SEASON = 0.35                               # ASSUMPTION: ±35%, peak mid-January, trough mid-July
+DEADLINES = {"LPI by 30 Jun 2027": date(2027, 6, 30), "LPI by 31 Aug 2027": date(2027, 8, 31)}
+
+
+def m_of(d_):
+    return (d_ - FPI).days / 30.4375
+
+
+def d_of(m):
+    return (FPI + timedelta(days=float(m) * 30.4375)).isoformat() if np.isfinite(m) else None
+
+
+def _month_shares(completion):
+    months = [d_of(m)[:7] if np.isfinite(m) else "later" for m in completion]
+    keys, counts = np.unique(months, return_counts=True)
+    return {k: float(c) / len(months) for k, c in zip(keys, counts)}
 
 
 def pioneer1_enrollment():
+    base = EnrollmentPlan(E_TARGET, E_SITES, 1.0, *E_ACTIVATION, E_RAMP, E_SITE_CV, E_RATE_CV,
+                          seasonal_amplitude=E_SEASON, seasonal_peak=1.5, calendar_start=8 + 23 / 31)
+    t_ye = m_of(YE26)
+    guide_rate = E_GUIDE / float(base.site_months(t_ye)[0])  # rate that puts the plan exactly on guidance
     out = ["### PIONEER-1 enrollment forecast", ""]
-    out.append(f"Target {E_TARGET} randomized; {E_SITES} sites opening months {E_ACTIVATION[0]:g}–{E_ACTIVATION[1]:g} "
-               f"after study start (28 May 2026), {E_RAMP:g}-month ramp-up, site CV {E_SITE_CV}, rate uncertainty "
-               f"CV {E_RATE_CV}. Deadline: LPI by ~Sep 2027 (month {E_DEADLINE}) to make the Dec 2027 "
-               "primary completion.")
+    out.append(f"Month 0 = first patient treated (23 Aug 2026). {E_SITES} sites opening Aug–Dec 2026, "
+               f"{E_RAMP:g}-month ramp-up, seasonality ±{pct(E_SEASON)} (peak mid-Jan, trough mid-Jul), "
+               f"site CV {E_SITE_CV}, rate uncertainty CV {E_RATE_CV}. Guidance pace (105 by 31 Dec 2026) implies "
+               f"**{guide_rate:.2f} patients/site/month** at full speed (seasonally adjusted).")
     out.append("")
-    start = np.datetime64("2026-05-28")
-
-    def to_date(m):
-        return str(start + np.timedelta64(int(round(m * 30.44)), "D"))[:7] if np.isfinite(m) else "never"
-
+    data = {"guide_rate": guide_rate, "fpi": FPI.isoformat(), "scenarios": [], "deadlines":
+            {k: v.isoformat() for k, v in DEADLINES.items()}, "guide": {"date": YE26.isoformat(), "n": E_GUIDE}}
     rows = []
-    for rate in (0.15, 0.25, 0.35, 0.50):
-        plan = EnrollmentPlan(E_TARGET, E_SITES, rate, *E_ACTIVATION, E_RAMP, E_SITE_CV, E_RATE_CV)
+    for lab, mult in (("On guidance", 1.0), ("75% of guidance pace", 0.75), ("50% of guidance pace", 0.5)):
+        plan = EnrollmentPlan(**{**base.__dict__, "rate_per_site": guide_rate * mult})
         r = simulate_enrollment(plan, 3000, SEED)
         s = r.summary()
-        rows.append([f"{rate:g}", to_date(plan.expected_completion()), to_date(s["lpi_p50"]),
-                     f"{to_date(s['lpi_p10'])} – {to_date(s['lpi_p90'])}", pct(r.prob_complete_by(E_DEADLINE))])
-    out.append(table(["Patients/site/month", "Planned LPI", "Simulated LPI (median)", "80% interval",
-                      "P(LPI by Sep 2027)"], rows))
+        at_ye = float(np.interp(t_ye, r.grid, r.enroll_q[0.5]))
+        row = [lab, f"{at_ye:.0f}", d_of(s["lpi_p50"]), f"{d_of(s['lpi_p10'])} – {d_of(s['lpi_p90'])}"]
+        row += [pct(r.prob_complete_by(m_of(v))) for v in DEADLINES.values()]
+        rows.append(row)
+        keep = r.grid <= min(r.grid[-1], np.quantile(r.completion[np.isfinite(r.completion)], 0.99) * 1.05)
+        data["scenarios"].append({
+            "label": lab, "rate": guide_rate * mult, "at_ye_p50": at_ye, "lpi": {k: d_of(s[f"lpi_{k}"]) for k in
+                                                                                 ("p10", "p50", "p90")},
+            "p_deadline": {k: r.prob_complete_by(m_of(v)) for k, v in DEADLINES.items()},
+            "dates": [d_of(m) for m in r.grid[keep][::3]],
+            **{q: r3(r.enroll_q[v][keep][::3]) for q, v in (("p10", .1), ("p25", .25), ("p50", .5), ("p75", .75),
+                                                             ("p90", .9))},
+            "lpi_months": _month_shares(r.completion),
+        })
+    out.append(table(["Scenario", "Enrolled by YE26 (median)", "LPI (median)", "LPI 80% interval",
+                      *DEADLINES.keys()], rows))
     out.append("")
-    rows = []
-    for rate in (0.15, 0.25, 0.35):
-        plan = EnrollmentPlan(E_TARGET, E_SITES, rate, *E_ACTIVATION, E_RAMP, E_SITE_CV, E_RATE_CV)
-        ns = sites_needed(plan, E_DEADLINE, 0.8, n_sims=600, seed=SEED, max_sites=1000)
-        rows.append([f"{rate:g}", ns if ns else ">1000 / not reachable"])
-    out.append("Sites needed for an 80% chance of LPI by Sep 2027 (same activation window):")
+    # re-forecast from the YE26 actual
+    out.append("**Re-forecast once the YE2026 count is known** (rate updated from the actual count):")
     out.append("")
-    out.append(table(["Patients/site/month", "Sites needed"], rows))
-    out.append("")
-    out.append("To re-forecast with actual data: `python -m trialpower enroll --target 210 --sites <n> --rate <r> "
-               "--activation 3 12 --ramp 2 --site-cv 1 --rate-cv 0.4 --elapsed 6 --enrolled <randomized so far>`.")
-    return "\n".join(out)
+    rows, data["reforecast"] = [], []
+    for n_ye in (105, 85, 65, 45):
+        plan = EnrollmentPlan(**{**base.__dict__, "rate_per_site": guide_rate})
+        r = simulate_enrollment(plan, 3000, SEED, elapsed=t_ye, enrolled=n_ye)
+        s = r.summary()
+        p = {k: r.prob_complete_by(m_of(v)) for k, v in DEADLINES.items()}
+        rows.append([n_ye, d_of(s["lpi_p50"]), f"{d_of(s['lpi_p10'])} – {d_of(s['lpi_p90'])}", *map(pct, p.values())])
+        data["reforecast"].append({"n": n_ye, "lpi": {k: d_of(s[f"lpi_{k}"]) for k in ("p10", "p50", "p90")},
+                                   "p_deadline": p})
+    out.append(table(["Randomized by 31 Dec 2026", "LPI (median)", "LPI 80% interval", *DEADLINES.keys()], rows))
+    return "\n".join(out), data
+
+
+def dashboard_tables(d1, d2, d3):
+    """Flat tables (one list of row objects each) for the visual report."""
+    T = {}
+    T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
+                                            "ppv", "prior_mean", "power_at_expected")}
+                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "p_works": P1_PROB_WORKS,
+                          "n_randomized": P1_N_TOTAL, "ph2_diff": PH2_DIFF, "ph2_se": PH2_SE}]
+    T["p1_power"] = [{"effect": e, "power": p} for e, p in zip(d1["power_curve"]["effect"], d1["power_curve"]["power"])]
+    T["p1_heat"] = [{"effect": x, "sd": y, "power": d1["heat"]["z"][i][j]}
+                    for i, y in enumerate(d1["heat"]["y"]) for j, x in enumerate(d1["heat"]["x"])]
+    T["p1_scen"] = [{"scenario": s_["name"], "phase2_estimate": s_["est"], "phase2_se": s_["se"],
+                     "expected_effect": s_["expected"], "pos": s_["pos"]} for s_ in d1["scenarios"]]
+    T["p1_sens"] = [{"haircut": h, "p_works": p, "pos": d1["sens"]["z"][i][j]}
+                    for i, p in enumerate(d1["sens"]["pworks"]) for j, h in enumerate(d1["sens"]["haircuts"])]
+    for key, d in (("p1_hist", d1), ("p2_hist", d2)):
+        e = d["hist"]["edges"]
+        T[key] = [{"from": e[i], "to": e[i + 1], "outcome": o, "share": d["hist"][o.lower()][i]}
+                  for i in range(len(e) - 1) for o in ("Success", "Failure")]
+    T["p2_summary"] = [{k: d2[k] for k in ("n", "ratio", "pc", "sd", "se", "mde80", "mde90", "mde80_11", "critical",
+                                            "pos", "pos_quad", "p_benefit", "ppv", "prior_mean", "power_at_expected")}
+                       | {"null_share": d2["hist"]["null_mass"], "haircut": P2_HAIRCUT, "p_works": P2_PROB_WORKS,
+                          "placebo_gain": PLACEBO_GAIN}]
+    T["p2_heat"] = [{"drug": x, "placebo": y, "power": d2["heat"]["z"][i][j]}
+                    for i, y in enumerate(d2["heat"]["y"]) for j, x in enumerate(d2["heat"]["x"])]
+    T["p2_ms"] = [{"non_ms_effect": m["label"], "expected_difference": m["rd"], "pos": m["pos"]} for m in d2["ms"]]
+    T["p2_sens"] = [{"haircut": h, "p_works": p, "pos": d2["sens"]["z"][i][j]}
+                    for i, p in enumerate(d2["sens"]["pworks"]) for j, h in enumerate(d2["sens"]["haircuts"])]
+    dl = list(DEADLINES)
+    T["en_summary"] = [{"scenario": s_["label"], "rate": s_["rate"], "enrolled_ye26_p50": s_["at_ye_p50"],
+                        "lpi_p10": s_["lpi"]["p10"], "lpi_p50": s_["lpi"]["p50"], "lpi_p90": s_["lpi"]["p90"],
+                        "p_by_jun27": s_["p_deadline"][dl[0]], "p_by_aug27": s_["p_deadline"][dl[1]]}
+                       for s_ in d3["scenarios"]]
+    T["en_curve"] = [{"scenario": s_["label"], "date": dt, **{q: s_[q][i] for q in ("p10", "p25", "p50", "p75", "p90")}}
+                     for s_ in d3["scenarios"] for i, dt in enumerate(s_["dates"])]
+    T["en_lpi"] = [{"scenario": s_["label"], "month": m, "share": v}
+                   for s_ in d3["scenarios"] for m, v in sorted(s_["lpi_months"].items())]
+    T["en_refc"] = [{"enrolled_ye26": r_["n"], "lpi_p10": r_["lpi"]["p10"], "lpi_p50": r_["lpi"]["p50"],
+                     "lpi_p90": r_["lpi"]["p90"], "p_by_jun27": r_["p_deadline"][dl[0]],
+                     "p_by_aug27": r_["p_deadline"][dl[1]]} for r_ in d3["reforecast"]]
+    T["en_settings"] = [{"first_patient": FPI.isoformat(), "target": E_TARGET, "guidance_n": E_GUIDE,
+                         "guidance_date": YE26.isoformat(), "guidance_rate": d3["guide_rate"], "sites": E_SITES,
+                         "seasonal_swing": E_SEASON, "deadline_jun": DEADLINES[dl[0]].isoformat(),
+                         "deadline_aug": DEADLINES[dl[1]].isoformat()}]
+    return T
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", help="write chart data to this file")
+    ap.add_argument("--dash", help="write the visual report's data file ({tables, meta}) here")
+    args = ap.parse_args()
+    t1, d1 = predict1()
+    t2, d2 = pioneer1()
+    t3, d3 = pioneer1_enrollment()
     print("# Oculis trial analyses: PREDICT-1 and PIONEER-1\n")
     print("_Generated by `analyses/oculis_trials.py`. Inputs marked ASSUMPTION in the script are not public; "
           "treat outputs as scenario analysis, not predictions._\n")
-    print(predict1())
-    print()
-    print(pioneer1())
-    print()
-    print(pioneer1_enrollment())
+    print(t1, t2, t3, sep="\n\n")
+    if args.json:
+        Path(args.json).write_text(json.dumps({"predict1": d1, "pioneer1": d2, "enrollment": d3}))
+    if args.dash:
+        here = Path(__file__).resolve()
+        meta = [{"label": here.name, "value": here.read_text(), "type": "code", "lang": "python"},
+                {"label": "Engine", "value": "trialpower package (github.com/maddienewyork/test): power, PoS by "
+                                             "Monte Carlo + quadrature, Poisson-gamma enrollment simulation"},
+                {"label": "Inputs", "value": "Public Oculis disclosures (Nov 2026), user-supplied Phase 2 table and "
+                                             "PIONEER-1 guidance; non-public values are ASSUMPTIONs in the code"},
+                {"label": "Run", "value": f"seed {SEED}, {SIMS:,} PoS simulations, 3,000 enrollment simulations"}]
+        Path(args.dash).write_text(json.dumps({"tables": dashboard_tables(d1, d2, d3), "meta": meta}))

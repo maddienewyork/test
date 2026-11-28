@@ -63,3 +63,14 @@ def test_sites_needed():
     r = simulate_enrollment(EnrollmentPlan(300, n, 1.0, 0, 3, 1, 0.6, 0.1), 2000, 9)
     assert r.prob_complete_by(12) == pytest.approx(0.8, abs=0.08)
     assert sites_needed(EnrollmentPlan(300, 10, 1.0, 0, 20), deadline=12, n_sims=100, max_sites=50) is None
+
+
+def test_seasonality():
+    flat = EnrollmentPlan(240, 20, 1.0, 0, 0, 0, 1e-4, 1e-4, calendar_start=1.0)
+    # +50% peak mid-July, start in January: first months are slow, total over a full year unchanged
+    seas = EnrollmentPlan(240, 20, 1.0, 0, 0, 0, 1e-4, 1e-4, seasonal_amplitude=0.5, seasonal_peak=7.5,
+                          calendar_start=1.0)
+    assert seas.site_months(3)[0] < flat.site_months(3)[0]
+    assert seas.site_months(12)[0] == pytest.approx(flat.site_months(12)[0], rel=1e-3)
+    r = simulate_enrollment(seas, 1000, 4)
+    assert np.median(r.completion) == pytest.approx(seas.expected_completion(), abs=0.3)
