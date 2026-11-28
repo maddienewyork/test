@@ -59,10 +59,11 @@ P1_RATIO = 1.0                                  # ASSUMPTION: 1:1
 P1_ALPHA = 0.05                                 # ASSUMPTION: two-sided 5%
 P1_DROPOUT = 0.05                               # ASSUMPTION
 PH2_DIFF, PH2_SE, PH2_NT, PH2_NC = -4.3, 2.08, 64, 60
-P1_SD = PH2_SE / math.sqrt(1 / PH2_NT + 1 / PH2_NC)     # 11.6, model-adjusted SD of change
+PH2_SD = PH2_SE / math.sqrt(1 / PH2_NT + 1 / PH2_NC)    # 11.6, model-adjusted SD of change in Phase 2
+P1_SD = 20.0                                    # USER CHOICE: conservative Phase 3 SD (~raw Day 29 SD)
 CARRIER_FRAC = 2 / 3                            # variant prevalence (matches PREDICT-1 enrolment)
 # Prior scenarios for the effect in TNFR1-variant carriers (not separately disclosed).
-SE_CARRIERS = P1_SD * math.sqrt(1 / (PH2_NT * CARRIER_FRAC) + 1 / (PH2_NC * CARRIER_FRAC))
+SE_CARRIERS = PH2_SD * math.sqrt(1 / (PH2_NT * CARRIER_FRAC) + 1 / (PH2_NC * CARRIER_FRAC))
 P1_SCENARIOS = {
     "No enrichment": (PH2_DIFF, PH2_SE),                    # carriers respond like everyone
     "Enriched (base)": (PH2_DIFF / CARRIER_FRAC, SE_CARRIERS),  # all benefit in carriers, none in others
@@ -79,7 +80,7 @@ def predict1():
     est, se = P1_SCENARIOS[P1_BASE]
     prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
     res = simulate_pos(d, prior, None, 1, SIMS, SEED)
-    data = {"sd": P1_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
+    data = {"sd": P1_SD, "ph2_sd": PH2_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
             "critical": d.critical_effect(), "pos": res.pos, "pos_quad": res.pos_assurance,
             "p_benefit": res.prob_true_benefit, "ppv": res.ppv_benefit,
             "prior_mean": float(ep.from_benefit(prior.mean_benefit)), "prior_sd": prior.sd_benefit,
@@ -87,10 +88,10 @@ def predict1():
 
     out = ["## PREDICT-1 (licaminlimab, TNFR1-genotype dry eye disease)", ""]
     out.append(f"Primary population ≈ **{P1_N_PRIMARY}** TNFR1-variant patients, 1:1, two-sided α={P1_ALPHA}, "
-               f"{pct(P1_DROPOUT)} dropout. **SD of change = {P1_SD:.1f}**, back-calculated from the Phase 2 "
-               f"difference SE (2.08 / √(1/64 + 1/60)).")
+               f"{pct(P1_DROPOUT)} dropout. **SD of change = {P1_SD:.0f}** (conservative; Phase 2 model-adjusted SD was "
+               f"{PH2_SD:.1f}, raw Day 29 SD ≈ 15–21). Phase 2 prior SEs are kept as observed.")
     out.append("")
-    effs = [-3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -10.0]
+    effs = [-4.0, -6.0, -8.0, -10.0, -12.0, -15.0]
     rows = [[f"{e:+g}", pct(d.power(e)), d.sample_size(e, 0.8)["n_total"], d.sample_size(e, 0.9)["n_total"]]
             for e in effs]
     out.append(table(["True difference vs vehicle", f"Power at N={P1_N_PRIMARY}", "N for 80%", "N for 90%"], rows))
@@ -99,11 +100,11 @@ def predict1():
     out.append(f"* **Critical observed difference**: **{d.critical_effect():.1f}** points.")
     out.append("")
 
-    sds = [9.0, 10.5, 11.6, 13.0, 15.0, 18.0]
-    heff = [-3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -10.0]
+    sds = [11.6, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0]
+    heff = [-4.0, -6.0, -8.0, -10.0, -12.0, -15.0]
     g = power_grid(d, None, ("effect", heff), ("sd", sds))
     data["heat"] = {"x": heff, "y": sds, "z": [r3(row) for row in g]}
-    curve = np.linspace(0, -12, 61)
+    curve = np.linspace(0, -18, 73)
     data["power_curve"] = {"effect": r3(curve), "power": r3(d.power_curve_effect(curve))}
 
     out.append("### Probability of success")
@@ -171,17 +172,23 @@ def responder_rate(mean_gain, sd=LCVA_SD, thr=15.0):
     return float(stats.norm.sf((thr - mean_gain) / sd))
 
 
-def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WORKS, non_ms_effect=1.0):
+def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WORKS, non_ms_effect=1.0,
+                  non_ms_placebo_gain=None):
     """ACUITY mean-LCVA difference -> prior on the >=15-letter responder difference.
 
-    non_ms_effect: fraction of the MS-ON effect seen in non-MS ON (1/3 of patients).
+    The population is a mix: MS-ON (2/3) and non-MS ON (1/3).
+    non_ms_effect: fraction of the MS-ON drug effect (in letters) seen in non-MS ON.
+    non_ms_placebo_gain: mean LCVA gain on steroid alone in non-MS ON (default: same as MS).
+    Returns (overall placebo responder rate, prior on the overall responder difference).
     """
+    g_non = placebo_gain if non_ms_placebo_gain is None else non_ms_placebo_gain
     rng = np.random.default_rng(SEED)
     delta = ACUITY_DIFF * (1 - haircut) + ACUITY_SE * rng.standard_normal(400_000)
-    pc = responder_rate(placebo_gain)
-    rd_full = stats.norm.sf((15 - placebo_gain - delta) / LCVA_SD) - pc
-    rd_part = stats.norm.sf((15 - placebo_gain - delta * non_ms_effect) / LCVA_SD) - pc
-    rd = MS_FRAC * rd_full + (1 - MS_FRAC) * rd_part
+    pc_ms, pc_non = responder_rate(placebo_gain), responder_rate(g_non)
+    rd_ms = stats.norm.sf((15 - placebo_gain - delta) / LCVA_SD) - pc_ms
+    rd_non = stats.norm.sf((15 - g_non - delta * non_ms_effect) / LCVA_SD) - pc_non
+    rd = MS_FRAC * rd_ms + (1 - MS_FRAC) * rd_non
+    pc = MS_FRAC * pc_ms + (1 - MS_FRAC) * pc_non
     return pc, EffectPrior(float(rd.mean()), float(rd.std()), prob)
 
 
@@ -226,14 +233,21 @@ def pioneer1():
                f"{pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
     rows, data["ms"] = [], []
-    for f, lab in ((1.0, "Same as MS"), (0.5, "Half"), (0.0, "None")):
-        pc_, pr = pioneer_prior(non_ms_effect=f)
-        p = assurance(d, pr)
-        rows.append([lab, f"{100 * pr.mean_benefit:+.0f} pts", pct(p)])
-        data["ms"].append({"label": lab, "rd": pr.mean_benefit, "pos": p})
-    out.append("Effect in non-MS optic neuritis (1/3 of patients):")
+    for f, lab in ((1.25, "125% of MS"), (1.0, "Same as MS"), (0.5, "Half"), (0.0, "None")):
+        row = [lab]
+        for g_non in (4.0, 12.0, 20.0):
+            pc_, pr = pioneer_prior(non_ms_effect=f, non_ms_placebo_gain=g_non)
+            dd = TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
+            p = assurance(dd, pr)
+            row.append(f"{pct(p)} ({100 * pr.mean_benefit:+.0f})")
+            data["ms"].append({"label": lab, "non_ms_effect": f, "non_ms_placebo_rate": responder_rate(g_non),
+                               "overall_placebo_rate": pc_, "rd": pr.mean_benefit, "pos": p})
+        rows.append(row)
+    out.append("PoS (expected overall difference, pts) by drug effect and placebo recovery in non-MS ON (1/3 of "
+               "patients). MS-ON placebo ≥15-letter rate fixed at " + pct(responder_rate(PLACEBO_GAIN)) + ":")
     out.append("")
-    out.append(table(["Non-MS effect", "Expected overall difference", "PoS"], rows))
+    out.append(table(["Drug effect in non-MS", *[f"non-MS placebo rate {pct(responder_rate(g))}"
+                                                 for g in (4.0, 12.0, 20.0)]], rows))
     out.append("")
     hcs, pws = [0.2, 0.4, 0.6], [1.0, 0.75, 0.5]
     z = [[assurance(d, pioneer_prior(haircut=h, prob=p)[1]) for h in hcs] for p in pws]
@@ -333,7 +347,7 @@ def pioneer1_enrollment():
 def dashboard_tables(d1, d2, d3):
     """Flat tables (one list of row objects each) for the visual report."""
     T = {}
-    T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
+    T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "ph2_sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
                                             "ppv", "prior_mean", "power_at_expected")}
                        | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "p_works": P1_PROB_WORKS,
                           "n_randomized": P1_N_TOTAL, "ph2_diff": PH2_DIFF, "ph2_se": PH2_SE}]
@@ -354,7 +368,9 @@ def dashboard_tables(d1, d2, d3):
                           "placebo_gain": PLACEBO_GAIN}]
     T["p2_heat"] = [{"drug": x, "placebo": y, "power": d2["heat"]["z"][i][j]}
                     for i, y in enumerate(d2["heat"]["y"]) for j, x in enumerate(d2["heat"]["x"])]
-    T["p2_ms"] = [{"non_ms_effect": m["label"], "expected_difference": m["rd"], "pos": m["pos"]} for m in d2["ms"]]
+    T["p2_ms"] = [{"non_ms_effect": m["non_ms_effect"], "non_ms_placebo_rate": round(m["non_ms_placebo_rate"], 4),
+                   "overall_placebo_rate": m["overall_placebo_rate"], "expected_difference": m["rd"], "pos": m["pos"]}
+                  for m in d2["ms"]]
     T["p2_sens"] = [{"haircut": h, "p_works": p, "pos": d2["sens"]["z"][i][j]}
                     for i, p in enumerate(d2["sens"]["pworks"]) for j, h in enumerate(d2["sens"]["haircuts"])]
     dl = list(DEADLINES)
