@@ -61,14 +61,11 @@ P1_DROPOUT = 0.05                               # ASSUMPTION
 PH2_DIFF, PH2_SE, PH2_NT, PH2_NC = -4.3, 2.08, 64, 60
 PH2_SD = PH2_SE / math.sqrt(1 / PH2_NT + 1 / PH2_NC)    # 11.6, model-adjusted SD of change in Phase 2
 P1_SD = 20.0                                    # USER CHOICE: conservative Phase 3 SD (~raw Day 29 SD)
-CARRIER_FRAC = 2 / 3                            # variant prevalence (matches PREDICT-1 enrolment)
-# Prior scenarios for the effect in TNFR1-variant carriers (not separately disclosed).
-SE_CARRIERS = PH2_SD * math.sqrt(1 / (PH2_NT * CARRIER_FRAC) + 1 / (PH2_NC * CARRIER_FRAC))
 # Genotype subgroups (Donnenfeld et al. 2024, Phase 2 symptoms trial; post hoc, later retracted, tiny n):
 # mean change in global ocular discomfort, (licaminlimab, n, vehicle, n).
 GENO = {"CC": (-29.48, 4, -1.08, 8), "CT": (-0.09, 25, -4.05, 19), "TT": (-3.90, 14, -4.03, 16)}
-# The PREDICT-1 "variant" is taken to be C-allele carriers (CC+CT = 56/86 = 65% ≈ the 2/3 enrolled).
-CC_SHARE = (4 + 8) / (4 + 8 + 25 + 19)          # CC among carriers ≈ 21%
+# USER ASSUMPTION: the PREDICT-1 "TNFR1 genotype" population is CC. Natural CC prevalence is ~14%
+# (12/86 genotyped), so the genotype screening phase enriches CC to ~2/3 of the 176 randomized.
 GENO_SD = P1_SD                                 # SD for subgroup SEs (raw changes; conservative 20)
 
 
@@ -77,24 +74,21 @@ def _geno(k):
     return d - v, GENO_SD * math.sqrt(1 / nd + 1 / nv)
 
 
-(CC_D, CC_SE), (CT_D, CT_SE) = _geno("CC"), _geno("CT")
+CC_D, CC_SE = _geno("CC")                       # -28.4 +/- 12.2
+# Scenarios for the true CC effect: (Phase 2 estimate, SE, haircut)
 P1_SCENARIOS = {
-    # carrier effect = CC share x CC effect + CT share x CT effect, as reported (CT numerically worse on drug)
-    "As reported": (CC_SHARE * CC_D + (1 - CC_SHARE) * CT_D,
-                    math.sqrt((CC_SHARE * CC_SE) ** 2 + ((1 - CC_SHARE) * CT_SE) ** 2)),
-    # CT's +4 read as noise around zero; benefit only from CC (~21% of carriers)
-    "CC-driven (base)": (CC_SHARE * CC_D, CC_SHARE * CC_SE),
-    # cross-check: the whole overall Phase 2 effect (-4.3) concentrated in carriers
-    "All in carriers": (PH2_DIFF / CARRIER_FRAC, SE_CARRIERS),
+    "CC as reported (base)": (CC_D, CC_SE, 0.20),
+    "CC, 50% haircut": (CC_D, CC_SE, 0.50),
+    "No genotype effect": (PH2_DIFF, PH2_SE, 0.20),   # CC respond like the overall Phase 2 population
 }
-P1_BASE = "CC-driven (base)"
-P1_HAIRCUT = 0.20     # ASSUMPTION: genotype hypothesis was generated in this same trial -> some optimism
+P1_BASE = "CC as reported (base)"
+P1_HAIRCUT = P1_SCENARIOS[P1_BASE][2]   # light: n=4 on drug argues for much more (see haircut grid)
 
 
 def predict1():
     ep = Continuous(sd=P1_SD, higher_is_better=False)
     d = TrialDesign(ep, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
-    est, se = P1_SCENARIOS[P1_BASE]
+    est, se, _ = P1_SCENARIOS[P1_BASE]
     prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT)
     res = simulate_pos(d, prior, None, 1, SIMS, SEED)
     data = {"sd": P1_SD, "ph2_sd": PH2_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
@@ -104,11 +98,11 @@ def predict1():
             "power_at_expected": d.power(float(ep.from_benefit(prior.mean_benefit)))}
 
     out = ["## PREDICT-1 (licaminlimab, TNFR1-genotype dry eye disease)", ""]
-    out.append(f"Primary population ≈ **{P1_N_PRIMARY}** TNFR1-variant patients, 1:1, two-sided α={P1_ALPHA}, "
+    out.append(f"Primary population ≈ **{P1_N_PRIMARY}** TNFR1 CC-genotype patients, 1:1, two-sided α={P1_ALPHA}, "
                f"{pct(P1_DROPOUT)} dropout. **SD of change = {P1_SD:.0f}** (conservative; Phase 2 model-adjusted SD was "
                f"{PH2_SD:.1f}, raw Day 29 SD ≈ 15–21). Phase 2 prior SEs are kept as observed.")
     out.append("")
-    effs = [-4.0, -6.0, -8.0, -10.0, -12.0, -15.0]
+    effs = [-4.0, -6.0, -8.0, -9.0, -10.0, -11.0, -12.0, -15.0, -20.0]
     rows = [[f"{e:+g}", pct(d.power(e)), d.sample_size(e, 0.8)["n_total"], d.sample_size(e, 0.9)["n_total"]]
             for e in effs]
     out.append(table(["True difference vs vehicle", f"Power at N={P1_N_PRIMARY}", "N for 80%", "N for 90%"], rows))
@@ -118,39 +112,44 @@ def predict1():
     out.append("")
 
     sds = [11.6, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0]
-    heff = [-4.0, -6.0, -8.0, -10.0, -12.0, -15.0]
+    heff = [-4.0, -6.0, -8.0, -9.0, -10.0, -11.0, -12.0, -15.0]
     g = power_grid(d, None, ("effect", heff), ("sd", sds))
     data["heat"] = {"x": heff, "y": sds, "z": [r3(row) for row in g]}
-    curve = np.linspace(0, -18, 73)
+    curve = np.linspace(0, -30, 121)
     data["power_curve"] = {"effect": r3(curve), "power": r3(d.power_curve_effect(curve))}
 
     out.append("### Probability of success")
     rows = []
     data["scenarios"] = []
-    for name, (e, s) in P1_SCENARIOS.items():
-        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), P1_HAIRCUT)
+    for name, (e, s, h) in P1_SCENARIOS.items():
+        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), h)
         p = assurance(d, pr)
-        rows.append([name, f"{e:+.1f} ± {s:.1f}", f"{float(ep.from_benefit(pr.mean_benefit)):+.1f}", pct(p)])
-        data["scenarios"].append({"name": name, "est": e, "se": s, "pos": p,
+        rows.append([name, f"{e:+.1f} ± {s:.1f}", pct(h), f"{float(ep.from_benefit(pr.mean_benefit)):+.1f}", pct(p)])
+        data["scenarios"].append({"name": name, "est": e, "se": s, "haircut": h, "pos": p,
                                   "expected": float(ep.from_benefit(pr.mean_benefit))})
-    out.append(f"Genotype table (drug − vehicle): CC {CC_D:+.1f} ± {CC_SE:.1f} (n=4 v 8), CT {CT_D:+.1f} ± "
-               f"{CT_SE:.1f}, TT {_geno('TT')[0]:+.1f}. Carriers ≈ {pct(CC_SHARE)} CC. Haircut {pct(P1_HAIRCUT)}:")
+    out.append(f"Genotype table (drug − vehicle): CC {CC_D:+.1f} ± {CC_SE:.1f} (n=4 v 8), CT "
+               f"{_geno('CT')[0]:+.1f}, TT {_geno('TT')[0]:+.1f}. Primary population assumed CC.")
     out.append("")
-    out.append(table(["Carrier-effect scenario", "Phase 2 basis", "Expected Phase 3 effect", "PoS"], rows))
+    out.append(table(["CC-effect scenario", "Phase 2 basis", "Haircut", "Expected Phase 3 effect", "PoS"], rows))
     out.append("")
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); "
                f"P(true effect favours drug) {pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
-    hcs, names = [0.0, 0.2, 0.4], list(P1_SCENARIOS)
-    z = [[assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(*P1_SCENARIOS[n]), h)) for h in hcs] for n in names]
-    out.append("PoS by scenario × haircut:")
+    hcs, sd_rows = [0.0, 0.2, 0.4, 0.6, 0.8], [11.6, 15.0, 20.0]
+    z = []
+    for sd_ in sd_rows:
+        ep_ = Continuous(sd=sd_, higher_is_better=False)
+        d_ = TrialDesign(ep_, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
+        z.append([assurance(d_, EffectPrior.from_phase2(ep_, Phase2Evidence(CC_D, CC_SE), h)) for h in hcs])
+    out.append("PoS for the CC effect by haircut × Phase 3 SD (prior SE fixed at the SD-20 value):")
     out.append("")
-    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], [[n] + [pct(v) for v in row] for n, row in zip(names, z)]))
-    data["sens"] = {"haircuts": hcs, "rows": names, "z": z}
+    out.append(table(["", *[f"haircut {pct(h)} (→ {CC_D * (1 - h):+.1f})" for h in hcs]],
+                     [[f"SD {sd_:g}"] + [pct(v) for v in row] for sd_, row in zip(sd_rows, z)]))
+    data["sens"] = {"haircuts": hcs, "rows": sd_rows, "z": z}
 
     # distribution of true effect, split by success (for the chart)
     te, ok = res.true_effect, res.success
-    bins = np.linspace(-20, 8, 57)
+    bins = np.linspace(-60, 10, 71)
     hs, _ = np.histogram(te[ok], bins)
     hf, _ = np.histogram(te[~ok], bins)
     data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
@@ -361,15 +360,14 @@ def dashboard_tables(d1, d2, d3):
     T = {}
     T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "ph2_sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
                                             "ppv", "prior_mean", "power_at_expected")}
-                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "cc_share": CC_SHARE, "cc_diff": CC_D,
-                          "ct_diff": CT_D,
+                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "cc_diff": CC_D, "cc_se": CC_SE,
                           "n_randomized": P1_N_TOTAL, "ph2_diff": PH2_DIFF, "ph2_se": PH2_SE}]
     T["p1_power"] = [{"effect": e, "power": p} for e, p in zip(d1["power_curve"]["effect"], d1["power_curve"]["power"])]
     T["p1_heat"] = [{"effect": x, "sd": y, "power": d1["heat"]["z"][i][j]}
                     for i, y in enumerate(d1["heat"]["y"]) for j, x in enumerate(d1["heat"]["x"])]
-    T["p1_scen"] = [{"scenario": s_["name"], "phase2_estimate": s_["est"], "phase2_se": s_["se"],
+    T["p1_scen"] = [{"scenario": s_["name"], "phase2_estimate": s_["est"], "phase2_se": s_["se"], "haircut": s_["haircut"],
                      "expected_effect": s_["expected"], "pos": s_["pos"]} for s_ in d1["scenarios"]]
-    T["p1_sens"] = [{"haircut": h, "scenario": n, "pos": d1["sens"]["z"][i][j]}
+    T["p1_sens"] = [{"haircut": h, "sd": n, "pos": d1["sens"]["z"][i][j]}
                     for i, n in enumerate(d1["sens"]["rows"]) for j, h in enumerate(d1["sens"]["haircuts"])]
     for key, d in (("p1_hist", d1), ("p2_hist", d2)):
         e = d["hist"]["edges"]
