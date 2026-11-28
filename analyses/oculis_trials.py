@@ -75,21 +75,31 @@ def _geno(k):
 
 
 CC_D, CC_SE = _geno("CC")                       # -28.4 +/- 12.2
-# Scenarios for the true CC effect: (Phase 2 estimate, SE, haircut)
-P1_SCENARIOS = {
-    "CC as reported (base)": (CC_D, CC_SE, 0.20),
-    "CC, 50% haircut": (CC_D, CC_SE, 0.50),
-    "No genotype effect": (PH2_DIFF, PH2_SE, 0.20),   # CC respond like the overall Phase 2 population
-}
-P1_BASE = "CC as reported (base)"
-P1_HAIRCUT = P1_SCENARIOS[P1_BASE][2]   # light: n=4 on drug argues for much more (see haircut grid)
+
+
+def cc_shrunk(tau, se_cc=CC_SE):
+    """Bayesian subset analysis (Spiegelhalter, Dixon & Simon style) for the CC effect.
+
+    CC effect = overall Phase 2 effect + CC-specific interaction delta, with a skeptical prior
+    delta ~ N(0, tau^2) set before looking at the genotype table. The interaction is estimated as
+    CC effect - overall effect; with SE_cc large (n=4 v 8) the data get weight tau^2 / (tau^2 + SE^2).
+    Returns (posterior mean effect, posterior SD incl. uncertainty in the overall effect, data weight).
+    """
+    w = tau ** 2 / (tau ** 2 + se_cc ** 2)
+    delta = w * (CC_D - PH2_DIFF)
+    var_delta = 1 / (1 / tau ** 2 + 1 / se_cc ** 2)
+    return PH2_DIFF + delta, math.sqrt(var_delta + PH2_SE ** 2), w
+
+
+P1_TAU = 5.0      # ASSUMPTION: a priori, CC effect up to ~3x the overall effect is plausible (95% range)
+P1_TAUS = [3.0, 5.0, 7.0, 10.0]
 
 
 def predict1():
     ep = Continuous(sd=P1_SD, higher_is_better=False)
     d = TrialDesign(ep, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
-    est, se, _ = P1_SCENARIOS[P1_BASE]
-    prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT)
+    m_, s_, _ = cc_shrunk(P1_TAU)
+    prior = EffectPrior.normal(ep, m_, s_)
     res = simulate_pos(d, prior, None, 1, SIMS, SEED)
     data = {"sd": P1_SD, "ph2_sd": PH2_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
             "critical": d.critical_effect(), "pos": res.pos, "pos_quad": res.pos_assurance,
@@ -119,37 +129,45 @@ def predict1():
     data["power_curve"] = {"effect": r3(curve), "power": r3(d.power_curve_effect(curve))}
 
     out.append("### Probability of success")
-    rows = []
-    data["scenarios"] = []
-    for name, (e, s, h) in P1_SCENARIOS.items():
-        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), h)
-        p = assurance(d, pr)
-        rows.append([name, f"{e:+.1f} ± {s:.1f}", pct(h), f"{float(ep.from_benefit(pr.mean_benefit)):+.1f}", pct(p)])
-        data["scenarios"].append({"name": name, "est": e, "se": s, "haircut": h, "pos": p,
-                                  "expected": float(ep.from_benefit(pr.mean_benefit))})
+    rows, data["scenarios"] = [], []
+
+    def add(name, m, sd_, w):
+        p = assurance(d, EffectPrior.normal(ep, m, sd_))
+        rows.append([name, "–" if w is None else pct(w), f"{m:+.1f} ± {sd_:.1f}",
+                     "–" if w is None else pct(1 - m / CC_D), pct(p)])
+        data["scenarios"].append({"name": name, "data_weight": w, "expected": m, "expected_sd": sd_,
+                                  "implied_haircut": None if w is None else 1 - m / CC_D, "pos": p})
+
+    for tau in P1_TAUS:
+        m, sd_, w = cc_shrunk(tau)
+        add(f"Shrunk, τ={tau:g}" + (" (base)" if tau == P1_TAU else ""), m, sd_, w)
+    add("Face value, 20% haircut", CC_D * 0.8, CC_SE, None)
+    add("No genotype effect", PH2_DIFF, PH2_SE, None)
     out.append(f"Genotype table (drug − vehicle): CC {CC_D:+.1f} ± {CC_SE:.1f} (n=4 v 8), CT "
-               f"{_geno('CT')[0]:+.1f}, TT {_geno('TT')[0]:+.1f}. Primary population assumed CC.")
+               f"{_geno('CT')[0]:+.1f}, TT {_geno('TT')[0]:+.1f}. Primary population assumed CC. The CC effect is "
+               f"shrunk toward the overall Phase 2 effect ({PH2_DIFF:+.1f}) with a skeptical prior on the CC-specific "
+               f"interaction, N(0, τ²); τ=5 means a CC effect up to ~3× the overall effect was plausible beforehand.")
     out.append("")
-    out.append(table(["CC-effect scenario", "Phase 2 basis", "Haircut", "Expected Phase 3 effect", "PoS"], rows))
+    out.append(table(["CC-effect model", "Weight on CC data", "Expected CC effect", "Implied haircut", "PoS"], rows))
     out.append("")
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); "
                f"P(true effect favours drug) {pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
-    hcs, sd_rows = [0.0, 0.2, 0.4, 0.6, 0.8], [11.6, 15.0, 20.0]
+    sd_rows = [11.6, 15.0, 20.0]
     z = []
     for sd_ in sd_rows:
         ep_ = Continuous(sd=sd_, higher_is_better=False)
         d_ = TrialDesign(ep_, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
-        z.append([assurance(d_, EffectPrior.from_phase2(ep_, Phase2Evidence(CC_D, CC_SE), h)) for h in hcs])
-    out.append("PoS for the CC effect by haircut × Phase 3 SD (prior SE fixed at the SD-20 value):")
+        z.append([assurance(d_, EffectPrior.normal(ep_, *cc_shrunk(t)[:2])) for t in P1_TAUS])
+    out.append("PoS by τ × Phase 3 SD (Phase 2 SEs at SD 20):")
     out.append("")
-    out.append(table(["", *[f"haircut {pct(h)} (→ {CC_D * (1 - h):+.1f})" for h in hcs]],
+    out.append(table(["", *[f"τ={t:g}" for t in P1_TAUS]],
                      [[f"SD {sd_:g}"] + [pct(v) for v in row] for sd_, row in zip(sd_rows, z)]))
-    data["sens"] = {"haircuts": hcs, "rows": sd_rows, "z": z}
+    data["sens"] = {"haircuts": P1_TAUS, "rows": sd_rows, "z": z}
 
     # distribution of true effect, split by success (for the chart)
     te, ok = res.true_effect, res.success
-    bins = np.linspace(-60, 10, 71)
+    bins = np.linspace(-30, 10, 81)
     hs, _ = np.histogram(te[ok], bins)
     hf, _ = np.histogram(te[~ok], bins)
     data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
@@ -360,14 +378,16 @@ def dashboard_tables(d1, d2, d3):
     T = {}
     T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "ph2_sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
                                             "ppv", "prior_mean", "power_at_expected")}
-                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "cc_diff": CC_D, "cc_se": CC_SE,
+                       | {"null_share": d1["hist"]["null_mass"], "tau": P1_TAU, "cc_diff": CC_D, "cc_se": CC_SE,
+                          "data_weight": cc_shrunk(P1_TAU)[2], "implied_haircut": 1 - cc_shrunk(P1_TAU)[0] / CC_D,
                           "n_randomized": P1_N_TOTAL, "ph2_diff": PH2_DIFF, "ph2_se": PH2_SE}]
     T["p1_power"] = [{"effect": e, "power": p} for e, p in zip(d1["power_curve"]["effect"], d1["power_curve"]["power"])]
     T["p1_heat"] = [{"effect": x, "sd": y, "power": d1["heat"]["z"][i][j]}
                     for i, y in enumerate(d1["heat"]["y"]) for j, x in enumerate(d1["heat"]["x"])]
-    T["p1_scen"] = [{"scenario": s_["name"], "phase2_estimate": s_["est"], "phase2_se": s_["se"], "haircut": s_["haircut"],
-                     "expected_effect": s_["expected"], "pos": s_["pos"]} for s_ in d1["scenarios"]]
-    T["p1_sens"] = [{"haircut": h, "sd": n, "pos": d1["sens"]["z"][i][j]}
+    T["p1_scen"] = [{"scenario": s_["name"], "data_weight": s_["data_weight"], "expected_effect": s_["expected"],
+                     "expected_sd": s_["expected_sd"], "implied_haircut": s_["implied_haircut"], "pos": s_["pos"]}
+                    for s_ in d1["scenarios"]]
+    T["p1_sens"] = [{"tau": h, "sd": n, "pos": d1["sens"]["z"][i][j]}
                     for i, n in enumerate(d1["sens"]["rows"]) for j, h in enumerate(d1["sens"]["haircuts"])]
     for key, d in (("p1_hist", d1), ("p2_hist", d2)):
         e = d["hist"]["edges"]

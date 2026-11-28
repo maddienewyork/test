@@ -22,23 +22,26 @@ Primary population ≈ **117** TNFR1 CC-genotype patients, 1:1, two-sided α=0.0
 * **Critical observed difference**: **-7.5** points.
 
 ### Probability of success
-Genotype table (drug − vehicle): CC -28.4 ± 12.2 (n=4 v 8), CT +4.0, TT +0.1. Primary population assumed CC.
+Genotype table (drug − vehicle): CC -28.4 ± 12.2 (n=4 v 8), CT +4.0, TT +0.1. Primary population assumed CC. The CC effect is shrunk toward the overall Phase 2 effect (-4.3) with a skeptical prior on the CC-specific interaction, N(0, τ²); τ=5 means a CC effect up to ~3× the overall effect was plausible beforehand.
 
-| CC-effect scenario | Phase 2 basis | Haircut | Expected Phase 3 effect | PoS |
+| CC-effect model | Weight on CC data | Expected CC effect | Implied haircut | PoS |
 |---|---|---|---|---|
-| CC as reported (base) | -28.4 ± 12.2 | 20% | -22.7 | 88% |
-| CC, 50% haircut | -28.4 ± 12.2 | 50% | -14.2 | 70% |
-| No genotype effect | -4.3 ± 2.1 | 20% | -3.4 | 18% |
+| Shrunk, τ=3 | 6% | -5.7 ± 3.6 | 80% | 36% |
+| Shrunk, τ=5 (base) | 14% | -7.7 ± 5.1 | 73% | 52% |
+| Shrunk, τ=7 | 25% | -10.2 ± 6.4 | 64% | 64% |
+| Shrunk, τ=10 | 40% | -13.9 ± 8.0 | 51% | 77% |
+| Face value, 20% haircut | – | -22.7 ± 12.2 | – | 88% |
+| No genotype effect | – | -4.3 ± 2.1 | – | 23% |
 
-Base case: **PoS 88%** (quadrature 88%); P(true effect favours drug) 97%; P(a win is real) 100%.
+Base case: **PoS 52%** (quadrature 52%); P(true effect favours drug) 94%; P(a win is real) 100%.
 
-PoS for the CC effect by haircut × Phase 3 SD (prior SE fixed at the SD-20 value):
+PoS by τ × Phase 3 SD (Phase 2 SEs at SD 20):
 
-|  | haircut 0% (→ -28.4) | haircut 20% (→ -22.7) | haircut 40% (→ -17.0) | haircut 60% (→ -11.4) | haircut 80% (→ -5.7) |
-|---|---|---|---|---|---|
-| SD 11.6 | 97% | 93% | 85% | 71% | 54% |
-| SD 15 | 96% | 91% | 82% | 68% | 50% |
-| SD 20 | 95% | 88% | 77% | 62% | 44% |
+|  | τ=3 | τ=5 | τ=7 | τ=10 |
+|---|---|---|---|---|
+| SD 11.6 | 62% | 73% | 81% | 88% |
+| SD 15 | 50% | 64% | 74% | 84% |
+| SD 20 | 36% | 52% | 64% | 77% |
 
 ## PIONEER-1 (privosegtor, acute optic neuritis)
 
