@@ -64,21 +64,38 @@ P1_SD = 20.0                                    # USER CHOICE: conservative Phas
 CARRIER_FRAC = 2 / 3                            # variant prevalence (matches PREDICT-1 enrolment)
 # Prior scenarios for the effect in TNFR1-variant carriers (not separately disclosed).
 SE_CARRIERS = PH2_SD * math.sqrt(1 / (PH2_NT * CARRIER_FRAC) + 1 / (PH2_NC * CARRIER_FRAC))
+# Genotype subgroups (Donnenfeld et al. 2024, Phase 2 symptoms trial; post hoc, later retracted, tiny n):
+# mean change in global ocular discomfort, (licaminlimab, n, vehicle, n).
+GENO = {"CC": (-29.48, 4, -1.08, 8), "CT": (-0.09, 25, -4.05, 19), "TT": (-3.90, 14, -4.03, 16)}
+# The PREDICT-1 "variant" is taken to be C-allele carriers (CC+CT = 56/86 = 65% ≈ the 2/3 enrolled).
+CC_SHARE = (4 + 8) / (4 + 8 + 25 + 19)          # CC among carriers ≈ 21%
+GENO_SD = P1_SD                                 # SD for subgroup SEs (raw changes; conservative 20)
+
+
+def _geno(k):
+    d, nd, v, nv = GENO[k]
+    return d - v, GENO_SD * math.sqrt(1 / nd + 1 / nv)
+
+
+(CC_D, CC_SE), (CT_D, CT_SE) = _geno("CC"), _geno("CT")
 P1_SCENARIOS = {
-    "No enrichment": (PH2_DIFF, PH2_SE),                    # carriers respond like everyone
-    "Enriched (base)": (PH2_DIFF / CARRIER_FRAC, SE_CARRIERS),  # all benefit in carriers, none in others
-    "Strong enrichment": (-9.0, SE_CARRIERS),               # ASSUMPTION: illustrative of '7-fold' claims
+    # carrier effect = CC share x CC effect + CT share x CT effect, as reported (CT numerically worse on drug)
+    "As reported": (CC_SHARE * CC_D + (1 - CC_SHARE) * CT_D,
+                    math.sqrt((CC_SHARE * CC_SE) ** 2 + ((1 - CC_SHARE) * CT_SE) ** 2)),
+    # CT's +4 read as noise around zero; benefit only from CC (~21% of carriers)
+    "CC-driven (base)": (CC_SHARE * CC_D, CC_SHARE * CC_SE),
+    # cross-check: the whole overall Phase 2 effect (-4.3) concentrated in carriers
+    "All in carriers": (PH2_DIFF / CARRIER_FRAC, SE_CARRIERS),
 }
-P1_BASE = "Enriched (base)"
+P1_BASE = "CC-driven (base)"
 P1_HAIRCUT = 0.20     # ASSUMPTION: genotype hypothesis was generated in this same trial -> some optimism
-P1_PROB_WORKS = 0.80  # ASSUMPTION: positive primary endpoint (p=0.041) + genetic rationale; DED symptom risk
 
 
 def predict1():
     ep = Continuous(sd=P1_SD, higher_is_better=False)
     d = TrialDesign(ep, P1_N_PRIMARY, P1_ALPHA, 2, P1_RATIO, P1_DROPOUT)
     est, se = P1_SCENARIOS[P1_BASE]
-    prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
+    prior = EffectPrior.from_phase2(ep, Phase2Evidence(est, se), P1_HAIRCUT)
     res = simulate_pos(d, prior, None, 1, SIMS, SEED)
     data = {"sd": P1_SD, "ph2_sd": PH2_SD, "n": P1_N_PRIMARY, "mde80": d.mde(0.8), "mde90": d.mde(0.9),
             "critical": d.critical_effect(), "pos": res.pos, "pos_quad": res.pos_assurance,
@@ -111,29 +128,25 @@ def predict1():
     rows = []
     data["scenarios"] = []
     for name, (e, s) in P1_SCENARIOS.items():
-        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), P1_HAIRCUT, 1.0, P1_PROB_WORKS)
+        pr = EffectPrior.from_phase2(ep, Phase2Evidence(e, s), P1_HAIRCUT)
         p = assurance(d, pr)
         rows.append([name, f"{e:+.1f} ± {s:.1f}", f"{float(ep.from_benefit(pr.mean_benefit)):+.1f}", pct(p)])
         data["scenarios"].append({"name": name, "est": e, "se": s, "pos": p,
-                                  "expected": float(ep.from_benefit(pr.mean_benefit)),
-                                  "by_haircut": [assurance(d, EffectPrior.from_phase2(
-                                      ep, Phase2Evidence(e, s), h, 1.0, P1_PROB_WORKS)) for h in (0, .2, .4)]})
-    out.append(f"Haircut {pct(P1_HAIRCUT)}, P(drug truly works) {pct(P1_PROB_WORKS)}:")
+                                  "expected": float(ep.from_benefit(pr.mean_benefit))})
+    out.append(f"Genotype table (drug − vehicle): CC {CC_D:+.1f} ± {CC_SE:.1f} (n=4 v 8), CT {CT_D:+.1f} ± "
+               f"{CT_SE:.1f}, TT {_geno('TT')[0]:+.1f}. Carriers ≈ {pct(CC_SHARE)} CC. Haircut {pct(P1_HAIRCUT)}:")
     out.append("")
     out.append(table(["Carrier-effect scenario", "Phase 2 basis", "Expected Phase 3 effect", "PoS"], rows))
     out.append("")
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); "
                f"P(true effect favours drug) {pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
-    hcs, pws = [0.0, 0.2, 0.4], [1.0, 0.8, 0.6]
-    rows = [[f"P(works) {pct(p)}"] + [pct(assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(est, se), h, 1.0, p)))
-                                      for h in hcs] for p in pws]
-    out.append("Base-case sensitivity (haircut × P(works)):")
+    hcs, names = [0.0, 0.2, 0.4], list(P1_SCENARIOS)
+    z = [[assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(*P1_SCENARIOS[n]), h)) for h in hcs] for n in names]
+    out.append("PoS by scenario × haircut:")
     out.append("")
-    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], rows))
-    data["sens"] = {"haircuts": hcs, "pworks": pws,
-                    "z": [[assurance(d, EffectPrior.from_phase2(ep, Phase2Evidence(est, se), h, 1.0, p)) for h in hcs]
-                          for p in pws]}
+    out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]], [[n] + [pct(v) for v in row] for n, row in zip(names, z)]))
+    data["sens"] = {"haircuts": hcs, "rows": names, "z": z}
 
     # distribution of true effect, split by success (for the chart)
     te, ok = res.true_effect, res.success
@@ -141,7 +154,7 @@ def predict1():
     hs, _ = np.histogram(te[ok], bins)
     hf, _ = np.histogram(te[~ok], bins)
     data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
-                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean())}
+                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean()) if (te == 0).any() else None}
     ns = np.unique(np.geomspace(40, 600, 30).round())
     data["pos_curve"] = pos_curve(d, prior, ns)
     return "\n".join(out), data
@@ -164,7 +177,6 @@ ACUITY_SE = ACUITY_DIFF / stats.norm.isf(0.004 / 2)        # 6.25 letters (from 
 LCVA_SD = ACUITY_SE / math.sqrt(1 / 22 + 1 / 11)           # ~17 letters (22 active vs 11 placebo)
 PLACEBO_GAIN = 12.0                # ASSUMPTION: mean LCVA gain on steroid alone at Month 3
 P2_HAIRCUT = 0.40                  # ASSUMPTION: very small Phase 2
-P2_PROB_WORKS = 0.75               # ASSUMPTION
 MS_FRAC = 2 / 3
 
 
@@ -172,7 +184,7 @@ def responder_rate(mean_gain, sd=LCVA_SD, thr=15.0):
     return float(stats.norm.sf((thr - mean_gain) / sd))
 
 
-def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WORKS, non_ms_effect=1.0,
+def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, non_ms_effect=1.0,
                   non_ms_placebo_gain=None):
     """ACUITY mean-LCVA difference -> prior on the >=15-letter responder difference.
 
@@ -189,7 +201,7 @@ def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, prob=P2_PROB_WO
     rd_non = stats.norm.sf((15 - g_non - delta * non_ms_effect) / LCVA_SD) - pc_non
     rd = MS_FRAC * rd_ms + (1 - MS_FRAC) * rd_non
     pc = MS_FRAC * pc_ms + (1 - MS_FRAC) * pc_non
-    return pc, EffectPrior(float(rd.mean()), float(rd.std()), prob)
+    return pc, EffectPrior(float(rd.mean()), float(rd.std()))
 
 
 def pioneer1():
@@ -227,7 +239,7 @@ def pioneer1():
 
     out.append("### Probability of success")
     out.append(f"40% haircut on ACUITY → expected responder difference **{100 * prior.mean_benefit:+.0f} points** "
-               f"(prior SD {100 * prior.sd_benefit:.0f}); P(drug truly works) {pct(P2_PROB_WORKS)}.")
+               f"(prior SD {100 * prior.sd_benefit:.0f}).")
     out.append("")
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); P(true effect favours drug) "
                f"{pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
@@ -249,19 +261,19 @@ def pioneer1():
     out.append(table(["Drug effect in non-MS", *[f"non-MS placebo rate {pct(responder_rate(g))}"
                                                  for g in (4.0, 12.0, 20.0)]], rows))
     out.append("")
-    hcs, pws = [0.2, 0.4, 0.6], [1.0, 0.75, 0.5]
-    z = [[assurance(d, pioneer_prior(haircut=h, prob=p)[1]) for h in hcs] for p in pws]
-    data["sens"] = {"haircuts": hcs, "pworks": pws, "z": z}
-    out.append("Sensitivity (haircut × P(works)):")
+    hcs, fs = [0.2, 0.4, 0.6], [1.0, 0.5, 0.0]
+    z = [[assurance(d, pioneer_prior(haircut=h, non_ms_effect=f)[1]) for h in hcs] for f in fs]
+    data["sens"] = {"haircuts": hcs, "rows": fs, "z": z}
+    out.append("Sensitivity (haircut × drug effect in non-MS, as share of MS effect):")
     out.append("")
     out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]],
-                     [[f"P(works) {pct(p)}"] + [pct(v) for v in row] for p, row in zip(pws, z)]))
+                     [[f"non-MS {pct(f)}"] + [pct(v) for v in row] for f, row in zip(fs, z)]))
     te, ok = res.true_effect, res.success
     bins = np.linspace(-0.15, 0.6, 61)
     hs, _ = np.histogram(te[ok], bins)
     hf, _ = np.histogram(te[~ok], bins)
     data["hist"] = {"edges": r3(bins), "success": r3(hs / len(te)), "failure": r3(hf / len(te)),
-                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean())}
+                    "null_mass": float((te == 0).mean()), "null_success": float(ok[te == 0].mean()) if (te == 0).any() else None}
     return "\n".join(out), data
 
 
@@ -349,30 +361,31 @@ def dashboard_tables(d1, d2, d3):
     T = {}
     T["p1_summary"] = [{k: d1[k] for k in ("n", "sd", "ph2_sd", "mde80", "mde90", "critical", "pos", "pos_quad", "p_benefit",
                                             "ppv", "prior_mean", "power_at_expected")}
-                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "p_works": P1_PROB_WORKS,
+                       | {"null_share": d1["hist"]["null_mass"], "haircut": P1_HAIRCUT, "cc_share": CC_SHARE, "cc_diff": CC_D,
+                          "ct_diff": CT_D,
                           "n_randomized": P1_N_TOTAL, "ph2_diff": PH2_DIFF, "ph2_se": PH2_SE}]
     T["p1_power"] = [{"effect": e, "power": p} for e, p in zip(d1["power_curve"]["effect"], d1["power_curve"]["power"])]
     T["p1_heat"] = [{"effect": x, "sd": y, "power": d1["heat"]["z"][i][j]}
                     for i, y in enumerate(d1["heat"]["y"]) for j, x in enumerate(d1["heat"]["x"])]
     T["p1_scen"] = [{"scenario": s_["name"], "phase2_estimate": s_["est"], "phase2_se": s_["se"],
                      "expected_effect": s_["expected"], "pos": s_["pos"]} for s_ in d1["scenarios"]]
-    T["p1_sens"] = [{"haircut": h, "p_works": p, "pos": d1["sens"]["z"][i][j]}
-                    for i, p in enumerate(d1["sens"]["pworks"]) for j, h in enumerate(d1["sens"]["haircuts"])]
+    T["p1_sens"] = [{"haircut": h, "scenario": n, "pos": d1["sens"]["z"][i][j]}
+                    for i, n in enumerate(d1["sens"]["rows"]) for j, h in enumerate(d1["sens"]["haircuts"])]
     for key, d in (("p1_hist", d1), ("p2_hist", d2)):
         e = d["hist"]["edges"]
         T[key] = [{"from": e[i], "to": e[i + 1], "outcome": o, "share": d["hist"][o.lower()][i]}
                   for i in range(len(e) - 1) for o in ("Success", "Failure")]
     T["p2_summary"] = [{k: d2[k] for k in ("n", "ratio", "pc", "sd", "se", "mde80", "mde90", "mde80_11", "critical",
                                             "pos", "pos_quad", "p_benefit", "ppv", "prior_mean", "power_at_expected")}
-                       | {"null_share": d2["hist"]["null_mass"], "haircut": P2_HAIRCUT, "p_works": P2_PROB_WORKS,
+                       | {"null_share": d2["hist"]["null_mass"], "haircut": P2_HAIRCUT,
                           "placebo_gain": PLACEBO_GAIN}]
     T["p2_heat"] = [{"drug": x, "placebo": y, "power": d2["heat"]["z"][i][j]}
                     for i, y in enumerate(d2["heat"]["y"]) for j, x in enumerate(d2["heat"]["x"])]
     T["p2_ms"] = [{"non_ms_effect": m["non_ms_effect"], "non_ms_placebo_rate": round(m["non_ms_placebo_rate"], 4),
                    "overall_placebo_rate": m["overall_placebo_rate"], "expected_difference": m["rd"], "pos": m["pos"]}
                   for m in d2["ms"]]
-    T["p2_sens"] = [{"haircut": h, "p_works": p, "pos": d2["sens"]["z"][i][j]}
-                    for i, p in enumerate(d2["sens"]["pworks"]) for j, h in enumerate(d2["sens"]["haircuts"])]
+    T["p2_sens"] = [{"haircut": h, "non_ms_effect": p, "pos": d2["sens"]["z"][i][j]}
+                    for i, p in enumerate(d2["sens"]["rows"]) for j, h in enumerate(d2["sens"]["haircuts"])]
     dl = list(DEADLINES)
     T["en_summary"] = [{"scenario": s_["label"], "rate": s_["rate"], "enrolled_ye26_p50": s_["at_ye_p50"],
                         "lpi_p10": s_["lpi"]["p10"], "lpi_p50": s_["lpi"]["p50"], "lpi_p90": s_["lpi"]["p90"],

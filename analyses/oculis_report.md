@@ -19,23 +19,23 @@ Primary population ≈ **117** TNFR1-variant patients, 1:1, two-sided α=0.05, 5
 * **Critical observed difference**: **-7.5** points.
 
 ### Probability of success
-Haircut 20%, P(drug truly works) 80%:
+Genotype table (drug − vehicle): CC -28.4 ± 12.2 (n=4 v 8), CT +4.0 ± 6.1, TT +0.1. Carriers ≈ 21% CC. Haircut 20%:
 
 | Carrier-effect scenario | Phase 2 basis | Expected Phase 3 effect | PoS |
 |---|---|---|---|
-| No enrichment | -4.3 ± 2.1 | -3.4 | 15% |
-| Enriched (base) | -6.5 ± 2.5 | -5.2 | 25% |
-| Strong enrichment | -9.0 ± 2.5 | -7.2 | 38% |
+| As reported | -3.0 ± 5.5 | -2.4 | 22% |
+| CC-driven (base) | -6.1 ± 2.6 | -4.9 | 29% |
+| All in carriers | -6.5 ± 2.5 | -5.2 | 31% |
 
-Base case: **PoS 25%** (quadrature 25%); P(true effect favours drug) 78%; P(a win is real) 98%.
+Base case: **PoS 29%** (quadrature 29%); P(true effect favours drug) 97%; P(a win is real) 100%.
 
-Base-case sensitivity (haircut × P(works)):
+PoS by scenario × haircut:
 
 |  | haircut 0% | haircut 20% | haircut 40% |
 |---|---|---|---|
-| P(works) 100% | 41% | 31% | 21% |
-| P(works) 80% | 33% | 25% | 18% |
-| P(works) 60% | 26% | 19% | 14% |
+| As reported | 25% | 22% | 20% |
+| CC-driven (base) | 38% | 29% | 20% |
+| All in carriers | 41% | 31% | 21% |
 
 ## PIONEER-1 (privosegtor, acute optic neuritis)
 
@@ -54,26 +54,26 @@ N=210, **2:1** (≈140 privosegtor / 70 placebo), two-sided α=0.05, 10% dropout
 * **Critical observed difference**: **+15.0** points.
 
 ### Probability of success
-40% haircut on ACUITY → expected responder difference **+24 points** (prior SD 13); P(drug truly works) 75%.
+40% haircut on ACUITY → expected responder difference **+24 points** (prior SD 13).
 
-Base case: **PoS 55%** (quadrature 55%); P(true effect favours drug) 73%; P(a win is real) 99%.
+Base case: **PoS 73%** (quadrature 72%); P(true effect favours drug) 97%; P(a win is real) 100%.
 
 PoS (expected overall difference, pts) by drug effect and placebo recovery in non-MS ON (1/3 of patients). MS-ON placebo ≥15-letter rate fixed at 43%:
 
 | Drug effect in non-MS | non-MS placebo rate 26% | non-MS placebo rate 43% | non-MS placebo rate 62% |
 |---|---|---|---|
-| 125% of MS | 57% (+26) | 57% (+25) | 55% (+23) |
-| Same as MS | 55% (+24) | 55% (+24) | 54% (+22) |
-| Half | 48% (+20) | 49% (+20) | 49% (+20) |
-| None | 40% (+16) | 40% (+16) | 41% (+16) |
+| 125% of MS | 75% (+26) | 75% (+25) | 73% (+23) |
+| Same as MS | 72% (+24) | 72% (+24) | 71% (+22) |
+| Half | 64% (+20) | 65% (+20) | 65% (+20) |
+| None | 53% (+16) | 53% (+16) | 54% (+16) |
 
-Sensitivity (haircut × P(works)):
+Sensitivity (haircut × drug effect in non-MS, as share of MS effect):
 
 |  | haircut 20% | haircut 40% | haircut 60% |
 |---|---|---|---|
-| P(works) 100% | 87% | 72% | 53% |
-| P(works) 75% | 66% | 55% | 41% |
-| P(works) 50% | 45% | 37% | 28% |
+| non-MS 100% | 87% | 72% | 53% |
+| non-MS 50% | 81% | 65% | 46% |
+| non-MS 0% | 69% | 53% | 36% |
 
 ### PIONEER-1 enrollment forecast
 
