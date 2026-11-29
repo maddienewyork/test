@@ -60,33 +60,25 @@ N=210, **2:1** (≈140 privosegtor / 70 placebo), two-sided α=0.05, 10% dropout
 * **Critical observed difference**: **+15.0** points.
 
 ### Probability of success
-ACUITY subgroups (Month 3): MS +15.4 (SE 7.8), non-MS +24.2 (SE 12.1); difference p≈0.54. Subgroup effects shrunk toward their common mean (τ=5 letters), then a 40% haircut → MS +10.5, non-MS +11.5 letters → expected responder difference **+23 points** (prior SD 13).
+ACUITY subgroups (Month 3): MS +15.4 (SE 7.8), non-MS +24.2 (SE 12.1); difference p≈0.54. Base case takes the split as observed (MS smaller), then a 40% haircut → MS +9.2, non-MS +14.5 letters → expected responder difference **+23 points** (prior SD 13).
 
 | Subgroup model | MS effect (letters) | Non-MS effect | Expected overall difference | PoS |
 |---|---|---|---|---|
 | Equal effects (τ=0) | +10.8 | +10.8 | +24 pts | 72% |
-| Partial pooling, τ=5 (base) | +10.5 | +11.5 | +23 pts | 71% |
+| Partial pooling, τ=5 | +10.5 | +11.5 | +23 pts | 71% |
 | Partial pooling, τ=10 | +10.0 | +12.6 | +23 pts | 71% |
-| Face-value subgroups | +9.2 | +14.5 | +23 pts | 70% |
+| As observed: MS smaller (base) | +9.2 | +14.5 | +23 pts | 70% |
 
-Base case: **PoS 72%** (quadrature 71%); P(true effect favours drug) 96%; P(a win is real) 100%.
+Base case: **PoS 70%** (quadrature 70%); P(true effect favours drug) 96%; P(a win is real) 100%.
 
-Stress test (not supported by ACUITY, which points the other way): PoS (expected overall difference, pts) if the non-MS effect is a share of the MS effect, by placebo recovery in non-MS ON. MS-ON placebo ≥15-letter rate fixed at 43%:
-
-| Drug effect in non-MS | non-MS placebo rate 26% | non-MS placebo rate 43% | non-MS placebo rate 62% |
-|---|---|---|---|
-| 125% of MS | 75% (+26) | 75% (+25) | 73% (+23) |
-| Same as MS | 72% (+24) | 72% (+24) | 71% (+22) |
-| Half | 64% (+20) | 65% (+20) | 65% (+20) |
-| None | 53% (+16) | 53% (+16) | 54% (+16) |
-
-Sensitivity (haircut × drug effect in non-MS, as share of MS effect):
+Stress test (haircut × MS-ON effect as a share of what ACUITY's MS subgroup showed; non-MS as observed):
 
 |  | haircut 20% | haircut 40% | haircut 60% |
 |---|---|---|---|
-| non-MS 100% | 87% | 72% | 53% |
-| non-MS 50% | 81% | 65% | 46% |
-| non-MS 0% | 69% | 53% | 36% |
+| MS effect 100% | 85% | 70% | 52% |
+| MS effect 75% | 80% | 64% | 46% |
+| MS effect 50% | 71% | 55% | 38% |
+| MS effect 25% | 56% | 42% | 29% |
 
 ### PIONEER-1 enrollment forecast
 

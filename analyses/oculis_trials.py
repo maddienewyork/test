@@ -224,7 +224,7 @@ def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, non_ms_effect=1
 # ACUITY 3 mg/kg vs placebo, adjusted LCVA difference at Month 3 by MS status (user-supplied):
 ACUITY_SUB = {"MS": (15.37, 0.049), "non-MS": (24.22, 0.045)}
 SUB_SE = {k: v[0] / stats.norm.isf(v[1] / 2) for k, v in ACUITY_SUB.items()}   # MS 7.8, non-MS 12.1
-P2_TAU = 5.0      # ASSUMPTION: a priori, subgroup effects within ~±10 letters of the common effect
+P2_TAU = None     # USER CHOICE: take ACUITY's MS < non-MS split as observed (no pooling)
 P2_TAUS = [0.0, 5.0, 10.0, None]   # None = no pooling (take each subgroup's estimate at face value)
 
 
@@ -251,11 +251,16 @@ def subgroup_effects(tau, n=400_000, rng_seed=SEED):
     return out
 
 
-def pioneer_prior_sub(tau=P2_TAU, haircut=P2_HAIRCUT, placebo_gain=PLACEBO_GAIN, non_ms_placebo_gain=None):
-    """Prior on the overall >=15-letter responder difference from the ACUITY subgroup effects."""
+def pioneer_prior_sub(tau=P2_TAU, haircut=P2_HAIRCUT, placebo_gain=PLACEBO_GAIN, non_ms_placebo_gain=None,
+                      ms_scale=1.0):
+    """Prior on the overall >=15-letter responder difference from the ACUITY subgroup effects.
+
+    ms_scale: stress test, multiplies the MS-ON effect (2/3 of patients) after the haircut.
+    """
     g_non = placebo_gain if non_ms_placebo_gain is None else non_ms_placebo_gain
     # haircut shifts each subgroup's mean down; it does not shrink the uncertainty
     th = {k: v - haircut * float(v.mean()) for k, v in subgroup_effects(tau).items()}
+    th["MS"] = th["MS"] * ms_scale
     pc_ms, pc_non = responder_rate(placebo_gain), responder_rate(g_non)
     rd_ms = stats.norm.sf((15 - placebo_gain - th["MS"]) / LCVA_SD) - pc_ms
     rd_non = stats.norm.sf((15 - g_non - th["non-MS"]) / LCVA_SD) - pc_non
@@ -300,7 +305,7 @@ def pioneer1():
 
     out.append("### Probability of success")
     out.append(f"ACUITY subgroups (Month 3): MS +15.4 (SE {SUB_SE['MS']:.1f}), non-MS +24.2 (SE {SUB_SE['non-MS']:.1f}); "
-               f"difference p≈0.54. Subgroup effects shrunk toward their common mean (τ={P2_TAU:g} letters), then a "
+               f"difference p≈0.54. Base case takes the split as observed (MS smaller), then a "
                f"{pct(P2_HAIRCUT)} haircut → MS {sub_means['MS']:+.1f}, non-MS {sub_means['non-MS']:+.1f} letters → "
                f"expected responder difference **{100 * prior.mean_benefit:+.0f} points** (prior SD "
                f"{100 * prior.sd_benefit:.0f}).")
@@ -310,8 +315,8 @@ def pioneer1():
         pc_, pr, mm = pioneer_prior_sub(tau=tau)
         dd = TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
         p = assurance(dd, pr)
-        lab = ("Equal effects (τ=0)" if tau == 0 else "Face-value subgroups" if tau is None
-               else f"Partial pooling, τ={tau:g}" + (" (base)" if tau == P2_TAU else ""))
+        lab = ("Equal effects (τ=0)" if tau == 0 else "As observed: MS smaller" if tau is None
+               else f"Partial pooling, τ={tau:g}") + (" (base)" if tau == P2_TAU else "")
         rows.append([lab, f"{mm['MS']:+.1f}", f"{mm['non-MS']:+.1f}", f"{100 * pr.mean_benefit:+.0f} pts", pct(p)])
         data["sub"].append({"model": lab, "ms_effect": mm["MS"], "non_ms_effect": mm["non-MS"],
                             "responder_diff": pr.mean_benefit, "pos": p})
@@ -321,31 +326,19 @@ def pioneer1():
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); P(true effect favours drug) "
                f"{pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
     out.append("")
-    rows, data["ms"] = [], []
-    for f, lab in ((1.25, "125% of MS"), (1.0, "Same as MS"), (0.5, "Half"), (0.0, "None")):
-        row = [lab]
-        for g_non in (4.0, 12.0, 20.0):
-            pc_, pr = pioneer_prior(non_ms_effect=f, non_ms_placebo_gain=g_non)
-            dd = TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
-            p = assurance(dd, pr)
-            row.append(f"{pct(p)} ({100 * pr.mean_benefit:+.0f})")
-            data["ms"].append({"label": lab, "non_ms_effect": f, "non_ms_placebo_rate": responder_rate(g_non),
-                               "overall_placebo_rate": pc_, "rd": pr.mean_benefit, "pos": p})
-        rows.append(row)
-    out.append("Stress test (not supported by ACUITY, which points the other way): PoS (expected overall difference, "
-               "pts) if the non-MS effect is a share of the MS effect, by placebo recovery in non-MS ON. MS-ON placebo "
-               "≥15-letter rate fixed at " + pct(responder_rate(PLACEBO_GAIN)) + ":")
-    out.append("")
-    out.append(table(["Drug effect in non-MS", *[f"non-MS placebo rate {pct(responder_rate(g))}"
-                                                 for g in (4.0, 12.0, 20.0)]], rows))
-    out.append("")
-    hcs, fs = [0.2, 0.4, 0.6], [1.0, 0.5, 0.0]
-    z = [[assurance(d, pioneer_prior(haircut=h, non_ms_effect=f)[1]) for h in hcs] for f in fs]
+    hcs, fs = [0.2, 0.4, 0.6], [1.0, 0.75, 0.5, 0.25]
+    z = []
+    for f in fs:
+        row = []
+        for h in hcs:
+            pc_, pr, _ = pioneer_prior_sub(haircut=h, ms_scale=f)
+            row.append(assurance(TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT), pr))
+        z.append(row)
     data["sens"] = {"haircuts": hcs, "rows": fs, "z": z}
-    out.append("Sensitivity (haircut × drug effect in non-MS, as share of MS effect):")
+    out.append("Stress test (haircut × MS-ON effect as a share of what ACUITY's MS subgroup showed; non-MS as observed):")
     out.append("")
     out.append(table(["", *[f"haircut {pct(h)}" for h in hcs]],
-                     [[f"non-MS {pct(f)}"] + [pct(v) for v in row] for f, row in zip(fs, z)]))
+                     [[f"MS effect {pct(f)}"] + [pct(v) for v in row] for f, row in zip(fs, z)]))
     te, ok = res.true_effect, res.success
     bins = np.linspace(-0.15, 0.6, 61)
     hs, _ = np.histogram(te[ok], bins)
@@ -461,10 +454,7 @@ def dashboard_tables(d1, d2, d3):
     T["p2_heat"] = [{"drug": x, "placebo": y, "power": d2["heat"]["z"][i][j]}
                     for i, y in enumerate(d2["heat"]["y"]) for j, x in enumerate(d2["heat"]["x"])]
     T["p2_sub"] = d2["sub"]
-    T["p2_ms"] = [{"non_ms_effect": m["non_ms_effect"], "non_ms_placebo_rate": round(m["non_ms_placebo_rate"], 4),
-                   "overall_placebo_rate": m["overall_placebo_rate"], "expected_difference": m["rd"], "pos": m["pos"]}
-                  for m in d2["ms"]]
-    T["p2_sens"] = [{"haircut": h, "non_ms_effect": p, "pos": d2["sens"]["z"][i][j]}
+    T["p2_sens"] = [{"haircut": h, "ms_effect_share": p, "pos": d2["sens"]["z"][i][j]}
                     for i, p in enumerate(d2["sens"]["rows"]) for j, h in enumerate(d2["sens"]["haircuts"])]
     dl = list(DEADLINES)
     T["en_summary"] = [{"scenario": s_["label"], "rate": s_["rate"], "enrolled_ye26_p50": s_["at_ye_p50"],
