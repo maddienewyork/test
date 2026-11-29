@@ -45,40 +45,49 @@ PoS by τ × Phase 3 SD (Phase 2 SEs at SD 20):
 
 ## PIONEER-1 (privosegtor, acute optic neuritis)
 
-N=210, **2:1** (≈140 privosegtor / 70 placebo), two-sided α=0.05, 10% dropout. ACUITY's 18-letter difference (p=0.004) → SE ≈ 6.3, SD of change ≈ 17 letters. Assumed placebo + steroid mean gain 12 letters → placebo ≥15-letter rate ≈ **43%**.
+N=210, **2:1** (≈140 privosegtor / 70 placebo), two-sided α=0.05, 10% dropout. ACUITY (15 v 14 pts): placebo + steroid gained 30 letters, privosegtor 48.1; difference 18.1 (p=0.004) → SE ≈ 6.3, SD of change ≈ 17 letters. Responder rates not disclosed; assuming normal changes, placebo ≥15-letter rate ≈ **81%**.
 
 | Drug responder rate | Difference | Power 2:1 | Power if 1:1 | N for 80% (2:1) |
 |---|---|---|---|---|
-| 50% | +7 pts | 15% | 16% | 1976 |
-| 55% | +12 pts | 34% | 38% | 675 |
-| 60% | +17 pts | 60% | 65% | 335 |
-| 65% | +22 pts | 83% | 87% | 197 |
-| 70% | +27 pts | 95% | 97% | 128 |
-| 75% | +32 pts | 99% | 100% | 89 |
+| 86% | +5 pts | 14% | 14% | 2322 |
+| 88% | +7 pts | 25% | 25% | 1085 |
+| 90% | +9 pts | 40% | 40% | 603 |
+| 92% | +11 pts | 58% | 59% | 371 |
+| 94% | +13 pts | 75% | 76% | 242 |
+| 96% | +15 pts | 88% | 90% | 164 |
 
-* **MDE** (80% / 90%): **+21.3** / +24.5 percentage points (1:1 would be +20.2).
-* **Critical observed difference**: **+15.0** points.
+* **MDE** (80% / 90%): **+13.5** / +15.2 percentage points (1:1 would be +13.2).
+* **Critical observed difference**: **+11.8** points.
 
 ### Probability of success
-ACUITY subgroups (Month 3): MS +15.4 (SE 7.8), non-MS +24.2 (SE 12.1); difference p≈0.54. Base case takes the split as observed (MS smaller), then a 40% haircut → MS +9.2, non-MS +14.5 letters → expected responder difference **+23 points** (prior SD 13).
+ACUITY subgroups (Month 3): MS +15.4 (SE 7.8), non-MS +24.2 (SE 12.1); difference p≈0.54. Base case takes the split as observed (MS smaller), then a 40% haircut → MS +9.2, non-MS +14.5 letters → expected responder difference **+10 points** (prior SD 6).
 
 | Subgroup model | MS effect (letters) | Non-MS effect | Expected overall difference | PoS |
 |---|---|---|---|---|
-| Equal effects (τ=0) | +10.8 | +10.8 | +24 pts | 72% |
-| Partial pooling, τ=5 | +10.5 | +11.5 | +23 pts | 71% |
-| Partial pooling, τ=10 | +10.0 | +12.6 | +23 pts | 71% |
-| As observed: MS smaller (base) | +9.2 | +14.5 | +23 pts | 70% |
+| Equal effects (τ=0) | +10.8 | +10.8 | +11 pts | 57% |
+| Partial pooling, τ=5 | +10.5 | +11.5 | +11 pts | 56% |
+| Partial pooling, τ=10 | +10.0 | +12.6 | +10 pts | 54% |
+| As observed: MS smaller (base) | +9.2 | +14.5 | +10 pts | 50% |
 
-Base case: **PoS 70%** (quadrature 70%); P(true effect favours drug) 96%; P(a win is real) 100%.
+Base case: **PoS 51%** (quadrature 50%); P(true effect favours drug) 94%; P(a win is real) 100%.
+
+PoS by placebo + steroid mean gain (ACUITY: 30) × haircut — near the ceiling this matters:
+
+|  | haircut 20% | haircut 40% | haircut 60% |
+|---|---|---|---|
+| placebo gain 20 (responders 62%) | 80% | 64% | 45% |
+| placebo gain 25 (responders 72%) | 74% | 57% | 40% |
+| placebo gain 30 (responders 81%) | 66% | 50% | 35% |
+| placebo gain 35 (responders 88%) | 55% | 42% | 29% |
 
 Stress test (haircut × MS-ON effect as a share of what ACUITY's MS subgroup showed; non-MS as observed):
 
 |  | haircut 20% | haircut 40% | haircut 60% |
 |---|---|---|---|
-| MS effect 100% | 85% | 70% | 52% |
-| MS effect 75% | 80% | 64% | 46% |
-| MS effect 50% | 71% | 55% | 38% |
-| MS effect 25% | 56% | 42% | 29% |
+| MS effect 100% | 66% | 50% | 35% |
+| MS effect 75% | 60% | 45% | 31% |
+| MS effect 50% | 49% | 37% | 25% |
+| MS effect 25% | 34% | 26% | 18% |
 
 ### PIONEER-1 enrollment forecast
 
