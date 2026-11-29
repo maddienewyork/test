@@ -221,8 +221,52 @@ def pioneer_prior(placebo_gain=PLACEBO_GAIN, haircut=P2_HAIRCUT, non_ms_effect=1
     return pc, EffectPrior(float(rd.mean()), float(rd.std()))
 
 
+# ACUITY 3 mg/kg vs placebo, adjusted LCVA difference at Month 3 by MS status (user-supplied):
+ACUITY_SUB = {"MS": (15.37, 0.049), "non-MS": (24.22, 0.045)}
+SUB_SE = {k: v[0] / stats.norm.isf(v[1] / 2) for k, v in ACUITY_SUB.items()}   # MS 7.8, non-MS 12.1
+P2_TAU = 5.0      # ASSUMPTION: a priori, subgroup effects within ~±10 letters of the common effect
+P2_TAUS = [0.0, 5.0, 10.0, None]   # None = no pooling (take each subgroup's estimate at face value)
+
+
+def subgroup_effects(tau, n=400_000, rng_seed=SEED):
+    """Joint posterior draws of the MS and non-MS LCVA effects (letters), before any haircut.
+
+    Normal hierarchical model: y_g ~ N(theta_g, SE_g^2), theta_g ~ N(mu, tau^2), flat prior on mu.
+    tau=0 forces equal effects; tau=None treats each subgroup separately.
+    """
+    rng = np.random.default_rng(rng_seed)
+    y = {k: v[0] for k, v in ACUITY_SUB.items()}
+    if tau is None:
+        return {k: y[k] + SUB_SE[k] * rng.standard_normal(n) for k in y}
+    w = {k: 1 / (SUB_SE[k] ** 2 + tau ** 2) for k in y}
+    mu_hat = sum(w[k] * y[k] for k in y) / sum(w.values())
+    mu = mu_hat + rng.standard_normal(n) / math.sqrt(sum(w.values()))
+    out = {}
+    for k in y:
+        if tau == 0:
+            out[k] = mu
+        else:
+            b = tau ** 2 / (tau ** 2 + SUB_SE[k] ** 2)
+            out[k] = mu + b * (y[k] - mu) + math.sqrt(1 / (1 / tau ** 2 + 1 / SUB_SE[k] ** 2)) * rng.standard_normal(n)
+    return out
+
+
+def pioneer_prior_sub(tau=P2_TAU, haircut=P2_HAIRCUT, placebo_gain=PLACEBO_GAIN, non_ms_placebo_gain=None):
+    """Prior on the overall >=15-letter responder difference from the ACUITY subgroup effects."""
+    g_non = placebo_gain if non_ms_placebo_gain is None else non_ms_placebo_gain
+    # haircut shifts each subgroup's mean down; it does not shrink the uncertainty
+    th = {k: v - haircut * float(v.mean()) for k, v in subgroup_effects(tau).items()}
+    pc_ms, pc_non = responder_rate(placebo_gain), responder_rate(g_non)
+    rd_ms = stats.norm.sf((15 - placebo_gain - th["MS"]) / LCVA_SD) - pc_ms
+    rd_non = stats.norm.sf((15 - g_non - th["non-MS"]) / LCVA_SD) - pc_non
+    rd = MS_FRAC * rd_ms + (1 - MS_FRAC) * rd_non
+    pc = MS_FRAC * pc_ms + (1 - MS_FRAC) * pc_non
+    means = {k: float(v.mean()) for k, v in th.items()}
+    return pc, EffectPrior(float(rd.mean()), float(rd.std())), means
+
+
 def pioneer1():
-    pc, prior = pioneer_prior()
+    pc, prior, sub_means = pioneer_prior_sub()
     ep = Binary(p_control=pc)
     d = TrialDesign(ep, P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
     d11 = TrialDesign(ep, P2_N, P2_ALPHA, 2, 1.0, P2_DROPOUT)
@@ -255,8 +299,24 @@ def pioneer1():
     data["heat"] = {"x": pts, "y": pcs, "z": [r3(row) for row in g]}
 
     out.append("### Probability of success")
-    out.append(f"40% haircut on ACUITY → expected responder difference **{100 * prior.mean_benefit:+.0f} points** "
-               f"(prior SD {100 * prior.sd_benefit:.0f}).")
+    out.append(f"ACUITY subgroups (Month 3): MS +15.4 (SE {SUB_SE['MS']:.1f}), non-MS +24.2 (SE {SUB_SE['non-MS']:.1f}); "
+               f"difference p≈0.54. Subgroup effects shrunk toward their common mean (τ={P2_TAU:g} letters), then a "
+               f"{pct(P2_HAIRCUT)} haircut → MS {sub_means['MS']:+.1f}, non-MS {sub_means['non-MS']:+.1f} letters → "
+               f"expected responder difference **{100 * prior.mean_benefit:+.0f} points** (prior SD "
+               f"{100 * prior.sd_benefit:.0f}).")
+    out.append("")
+    rows, data["sub"] = [], []
+    for tau in P2_TAUS:
+        pc_, pr, mm = pioneer_prior_sub(tau=tau)
+        dd = TrialDesign(Binary(p_control=pc_), P2_N, P2_ALPHA, 2, P2_RATIO, P2_DROPOUT)
+        p = assurance(dd, pr)
+        lab = ("Equal effects (τ=0)" if tau == 0 else "Face-value subgroups" if tau is None
+               else f"Partial pooling, τ={tau:g}" + (" (base)" if tau == P2_TAU else ""))
+        rows.append([lab, f"{mm['MS']:+.1f}", f"{mm['non-MS']:+.1f}", f"{100 * pr.mean_benefit:+.0f} pts", pct(p)])
+        data["sub"].append({"model": lab, "ms_effect": mm["MS"], "non_ms_effect": mm["non-MS"],
+                            "responder_diff": pr.mean_benefit, "pos": p})
+    out.append(table(["Subgroup model", "MS effect (letters)", "Non-MS effect", "Expected overall difference", "PoS"],
+                     rows))
     out.append("")
     out.append(f"Base case: **PoS {pct(res.pos)}** (quadrature {pct(res.pos_assurance)}); P(true effect favours drug) "
                f"{pct(res.prob_true_benefit)}; P(a win is real) {pct(res.ppv_benefit)}.")
@@ -272,8 +332,9 @@ def pioneer1():
             data["ms"].append({"label": lab, "non_ms_effect": f, "non_ms_placebo_rate": responder_rate(g_non),
                                "overall_placebo_rate": pc_, "rd": pr.mean_benefit, "pos": p})
         rows.append(row)
-    out.append("PoS (expected overall difference, pts) by drug effect and placebo recovery in non-MS ON (1/3 of "
-               "patients). MS-ON placebo ≥15-letter rate fixed at " + pct(responder_rate(PLACEBO_GAIN)) + ":")
+    out.append("Stress test (not supported by ACUITY, which points the other way): PoS (expected overall difference, "
+               "pts) if the non-MS effect is a share of the MS effect, by placebo recovery in non-MS ON. MS-ON placebo "
+               "≥15-letter rate fixed at " + pct(responder_rate(PLACEBO_GAIN)) + ":")
     out.append("")
     out.append(table(["Drug effect in non-MS", *[f"non-MS placebo rate {pct(responder_rate(g))}"
                                                  for g in (4.0, 12.0, 20.0)]], rows))
@@ -399,6 +460,7 @@ def dashboard_tables(d1, d2, d3):
                           "placebo_gain": PLACEBO_GAIN}]
     T["p2_heat"] = [{"drug": x, "placebo": y, "power": d2["heat"]["z"][i][j]}
                     for i, y in enumerate(d2["heat"]["y"]) for j, x in enumerate(d2["heat"]["x"])]
+    T["p2_sub"] = d2["sub"]
     T["p2_ms"] = [{"non_ms_effect": m["non_ms_effect"], "non_ms_placebo_rate": round(m["non_ms_placebo_rate"], 4),
                    "overall_placebo_rate": m["overall_placebo_rate"], "expected_difference": m["rd"], "pos": m["pos"]}
                   for m in d2["ms"]]
