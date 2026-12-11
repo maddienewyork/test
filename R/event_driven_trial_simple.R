@@ -55,3 +55,41 @@ assurance <- pnorm((-log(prior_HR) / se - z) / sqrt(1 + prior_sd^2 / se^2))
 cat(sprintf("Critical HR: %.3f (observed HR must be below this to win)\n", crit_HR))
 print(res, row.names = FALSE)
 cat(sprintf("\nOverall probability of success (assurance): %.0f%%\n", 100 * assurance))
+
+## PLOTS (one per question; page through them in the Plots pane) ----
+cols <- hcl.colors(length(pbo_rate_yr), "Dark 3")
+
+# 1. TIMING: expected events over time, one line per placebo rate (at prior_HR)
+tt <- seq(1, max(res$readout_mo, na.rm = TRUE) * 1.15, length.out = 150)
+plot(NA, xlim = range(tt), ylim = c(0, D * 1.3), xlab = "Months from first patient in",
+     ylab = "Expected events", main = sprintf("1. When is the readout?  (true HR %.2f)", prior_HR))
+for (i in seq_along(pbo_rate_yr)) {
+  ev <- sapply(tt, exp_events, h_pbo = mo_hazard(pbo_rate_yr[i]), hr = prior_HR)
+  lines(tt, ev, col = cols[i], lwd = 2)
+  t_hit <- readout_mo(mo_hazard(pbo_rate_yr[i]), prior_HR)
+  points(t_hit, D, pch = 19, col = cols[i])
+  text(t_hit, D, format(fpi_date + round(t_hit * 30.4375), "%b %Y"), pos = 3, cex = 0.8, col = cols[i])
+}
+abline(h = D, lty = 2, col = "grey40")
+legend("topleft", bty = "n", lwd = 2, col = cols,
+       legend = sprintf("Placebo %.0f%%/yr", 100 * pbo_rate_yr))
+
+# 2. PREDICTED HR: likely range of the observed HR for each true HR
+plot(true_HR, true_HR, ylim = range(c(res$obs_HR_lo80, res$obs_HR_hi80)), pch = 19,
+     xlab = "True HR", ylab = "Observed HR at readout",
+     main = "2. What HR will we see?  (dot = most likely, bar = 80% range)")
+arrows(true_HR, exp(log(true_HR) - 1.28 * se), true_HR, exp(log(true_HR) + 1.28 * se),
+       angle = 90, code = 3, length = 0.05, lwd = 2)
+abline(h = crit_HR, col = "firebrick", lty = 2)
+text(min(true_HR) + 0.02, crit_HR, sprintf("Win below %.2f", crit_HR), pos = 1, adj = 0, cex = 0.8, col = "firebrick")
+
+# 3. PoS: success probability by true HR, with your belief about the HR
+hr_grid <- seq(0.4, 1.1, by = 0.005)
+plot(hr_grid, power(hr_grid), type = "l", lwd = 2, ylim = c(0, 1),
+     xlab = "True HR", ylab = "Probability of success",
+     main = sprintf("3. Will it win?  Overall PoS %.0f%%", 100 * assurance))
+belief <- dnorm(log(hr_grid), log(prior_HR), prior_sd)
+polygon(c(hr_grid, rev(hr_grid)), c(belief / max(belief) * 0.5, rep(0, length(hr_grid))),
+        col = adjustcolor("steelblue", 0.25), border = NA)
+legend("topright", bty = "n", lwd = c(2, 8), col = c("black", adjustcolor("steelblue", 0.4)),
+       legend = c("PoS if this is the true HR", "Your belief about the true HR"))
